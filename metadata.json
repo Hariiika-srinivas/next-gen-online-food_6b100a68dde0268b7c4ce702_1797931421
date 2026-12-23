@@ -1,0 +1,5 @@
+{
+  "name": "Next-Gen Online Food",
+  "description": "Indian-first multi-cuisine food delivery platform (75% regional Indian, 25% international) priced in INR with customer, restaurant, and delivery dashboards built on Flask, SQLite, and React.",
+  "requestFramePermissions": []
+}
