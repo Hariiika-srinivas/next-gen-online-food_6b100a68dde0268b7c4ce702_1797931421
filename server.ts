@@ -14,7 +14,7 @@ import {
   isValidTimeHHMM,
   parseAvailabilitySchedule,
   parseDays,
-} from './src/utils/availability.ts';
+} from './Flask Backend & React UI Source Code/frontend/src/utils/availability.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,7 +46,10 @@ const SEED_DEMO = ['true', '1', 'yes'].includes(
 );
 const DEMO_PASSWORD = (process.env.DEMO_USER_PASSWORD || '').trim() || 'DemoPass@2026';
 
-const DB_DIR = path.resolve(__dirname, 'backend', 'instance');
+const SOURCE_ROOT = path.resolve(__dirname, 'Flask Backend & React UI Source Code');
+const BACKEND_ROOT = path.join(SOURCE_ROOT, 'backend');
+const FRONTEND_ROOT = path.join(SOURCE_ROOT, 'frontend');
+const DB_DIR = path.join(BACKEND_ROOT, 'instance');
 fsSync.mkdirSync(DB_DIR, { recursive: true });
 const DB_PATH = path.join(DB_DIR, 'preview_nextgen_food.db');
 const db = new DatabaseSync(DB_PATH);
@@ -957,8 +960,8 @@ async function startServer() {
 
   app.get('/api/customer/catalog-validation', (_req: Request, res: Response) => {
     const rows = db.prepare('SELECT * FROM menu_items ORDER BY id ASC').all() as SqlRow[];
-    const assetsDir = path.resolve(__dirname, 'src', 'assets', 'images');
-    const publicDir = path.resolve(__dirname, 'public');
+    const assetsDir = path.join(FRONTEND_ROOT, 'src', 'assets', 'images');
+    const publicDir = path.join(FRONTEND_ROOT, 'public');
     const placeholderPatterns = [
       'placeholder',
       'via.placeholder',
@@ -1974,12 +1977,14 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
+      root: FRONTEND_ROOT,
+      configFile: path.join(FRONTEND_ROOT, 'vite.config.ts'),
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = path.join(FRONTEND_ROOT, 'dist');
     app.use(express.static(distPath));
     app.use(async (req: Request, res: Response, next: NextFunction) => {
       if (req.method !== 'GET' || req.path.startsWith('/api')) {

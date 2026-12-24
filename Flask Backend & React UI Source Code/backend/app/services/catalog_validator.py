@@ -20,9 +20,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Iterable
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-ASSETS_IMG_DIR = REPO_ROOT / "src" / "assets" / "images"
-PUBLIC_IMG_DIR = REPO_ROOT / "public"
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+FRONTEND_DIR = BACKEND_DIR.parent / "frontend"
+ASSETS_IMG_DIR = FRONTEND_DIR / "src" / "assets" / "images"
+PUBLIC_IMG_DIR = FRONTEND_DIR / "public"
 
 PLACEHOLDER_PATTERNS = (
     "placeholder",
@@ -228,9 +229,9 @@ def _validate_sqlite_db(db_path: Path) -> dict:
 
 
 if __name__ == "__main__":
-    candidate_db = REPO_ROOT / "backend" / "instance" / "preview_nextgen_food.db"
+    candidate_db = BACKEND_DIR / "instance" / "preview_nextgen_food.db"
     if not candidate_db.exists():
-        candidate_db = REPO_ROOT / "backend" / "instance" / "nextgen_food.db"
+        candidate_db = BACKEND_DIR / "instance" / "nextgen_food.db"
     if not candidate_db.exists():
         raise SystemExit(f"No SQLite database found at {candidate_db}")
     report = _validate_sqlite_db(candidate_db)

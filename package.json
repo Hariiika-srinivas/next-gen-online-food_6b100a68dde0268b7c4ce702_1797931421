@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build": "vite build \"Flask Backend & React UI Source Code/frontend\" --config \"Flask Backend & React UI Source Code/frontend/vite.config.ts\"",
     "start": "node server.ts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit -p \"Flask Backend & React UI Source Code/frontend/tsconfig.json\""
   },
   "dependencies": {
     "axios": "^1.23.0",
