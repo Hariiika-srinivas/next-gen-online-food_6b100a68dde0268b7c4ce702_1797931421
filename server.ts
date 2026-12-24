@@ -982,14 +982,23 @@ async function startServer() {
       ['hyderabadi_biryani', new Set(['korean', 'japanese', 'chinese', 'italian', 'mexican', 'west indian'])],
     ];
 
+    const studioDir = path.join(publicDir, 'images', 'studio');
+
     const resolveLocalAsset = (ref: string): string | null => {
+      if (ref.includes('/@fs/') || /^[a-zA-Z]:[\\/]/.test(ref)) return null;
       if (ref.startsWith('/images/')) {
         const candidate = path.join(publicDir, ref.slice(1));
         return fsSync.existsSync(candidate) ? candidate : null;
       }
-      if (/^https?:\/\//i.test(ref) || !fsSync.existsSync(assetsDir)) return null;
+      if (/^https?:\/\//i.test(ref)) return null;
+      if (fsSync.existsSync(studioDir)) {
+        const studioFiles = fsSync.readdirSync(studioDir).sort();
+        const hit = studioFiles.find((f) => f === `${ref}.jpg` || (f.startsWith(`${ref}_`) && f.endsWith('.jpg')));
+        if (hit) return path.join(studioDir, hit);
+      }
+      if (!fsSync.existsSync(assetsDir)) return null;
       const files = fsSync.readdirSync(assetsDir).sort();
-      const hit = files.find((f) => f === `${ref}.jpg` || f.startsWith(`${ref}_`) && f.endsWith('.jpg'));
+      const hit = files.find((f) => f === `${ref}.jpg` || (f.startsWith(`${ref}_`) && f.endsWith('.jpg')));
       return hit ? path.join(assetsDir, hit) : null;
     };
 

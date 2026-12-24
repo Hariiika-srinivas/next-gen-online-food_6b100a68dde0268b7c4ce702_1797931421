@@ -91,7 +91,7 @@ def apply_runtime_env(app) -> bool:
         )
         app.config["SQLALCHEMY_DATABASE_URI"] = _env_non_empty(
             "DATABASE_URL"
-        ) or f"sqlite:///{BASE_DIR / 'instance' / 'nextgen_food.db'}"
+        ) or f"sqlite:///{(BASE_DIR / 'instance' / 'nextgen_food.db').as_posix()}"
         app.config["CORS_ORIGINS"] = _parse_origins(
             _env_non_empty("CORS_ORIGINS")
             or "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"

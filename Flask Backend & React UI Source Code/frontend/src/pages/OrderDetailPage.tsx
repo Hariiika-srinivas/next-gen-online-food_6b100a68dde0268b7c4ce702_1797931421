@@ -15,6 +15,10 @@ function OrderItemThumb({ imageUrl, name }: { imageUrl?: string | null; name: st
   const thumb = resolveOptionalFoodImage(imageUrl);
   const [imgError, setImgError] = useState(false);
 
+  useEffect(() => {
+    setImgError(false);
+  }, [thumb]);
+
   if (!thumb || imgError) {
     return (
       <div className="flex h-10 w-12 shrink-0 items-center justify-center rounded-md border border-[#F3D9A4] bg-[#FEF6E7] text-[#9A3412]">

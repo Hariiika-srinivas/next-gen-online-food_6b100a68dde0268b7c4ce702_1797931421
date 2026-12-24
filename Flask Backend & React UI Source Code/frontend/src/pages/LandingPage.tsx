@@ -258,6 +258,20 @@ export function LandingPage() {
                 </Link>
                 <span aria-hidden="true" className="text-stone-300">·</span>
                 <Link
+                  to="/customer?view=dishes&category=Thalis"
+                  className="font-medium underline-offset-4 hover:text-[#C2410C] hover:underline"
+                >
+                  Thalis
+                </Link>
+                <span aria-hidden="true" className="text-stone-300">·</span>
+                <Link
+                  to="/customer?view=dishes&category=Street%20Food"
+                  className="font-medium underline-offset-4 hover:text-[#C2410C] hover:underline"
+                >
+                  Street Food
+                </Link>
+                <span aria-hidden="true" className="text-stone-300">·</span>
+                <Link
                   to="/customer?diet=veg"
                   className="font-medium text-[#166534] underline-offset-4 hover:underline"
                 >

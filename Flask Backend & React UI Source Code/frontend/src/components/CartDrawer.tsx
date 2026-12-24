@@ -28,6 +28,10 @@ function CartItemThumb({ imageUrl, name }: { imageUrl?: string | null; name: str
   const thumb = resolveOptionalFoodImage(imageUrl);
   const [imgError, setImgError] = useState(false);
 
+  useEffect(() => {
+    setImgError(false);
+  }, [thumb]);
+
   if (!thumb || imgError) {
     return (
       <div className="flex h-16 w-20 shrink-0 items-center justify-center rounded-lg border border-[#F3D9A4] bg-[#FEF6E7] text-[#9A3412]">

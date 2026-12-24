@@ -13,6 +13,9 @@ export default defineConfig(({ mode }) => {
   return {
     root: __dirname,
     envDir: __dirname,
+    resolve: {
+      preserveSymlinks: true,
+    },
     plugins: [react(), tailwindcss()],
     build: {
       outDir: path.resolve(__dirname, 'dist'),
