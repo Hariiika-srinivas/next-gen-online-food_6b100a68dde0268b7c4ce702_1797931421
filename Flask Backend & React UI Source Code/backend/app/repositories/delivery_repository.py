@@ -1,10 +1,11 @@
+from app.extensions import db
 from app.models import Delivery
 from app.repositories.base import BaseRepository
 
 
 class DeliveryRepository(BaseRepository):
     def get_by_id(self, delivery_id: int) -> Delivery | None:
-        return Delivery.query.get(delivery_id)
+        return db.session.get(Delivery, delivery_id)
 
     def get_by_order_id(self, order_id: int) -> Delivery | None:
         return Delivery.query.filter_by(order_id=order_id).first()

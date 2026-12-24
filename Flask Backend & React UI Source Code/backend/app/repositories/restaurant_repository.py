@@ -1,3 +1,4 @@
+from app.extensions import db
 from app.models import MenuItem, Restaurant
 from app.repositories.base import BaseRepository
 
@@ -88,13 +89,13 @@ class RestaurantRepository(BaseRepository):
         return results
 
     def get_by_id(self, restaurant_id: int) -> Restaurant | None:
-        return Restaurant.query.get(restaurant_id)
+        return db.session.get(Restaurant, restaurant_id)
 
     def get_by_owner(self, owner_id: int) -> Restaurant | None:
         return Restaurant.query.filter_by(owner_id=owner_id).first()
 
     def get_menu_item(self, item_id: int) -> MenuItem | None:
-        return MenuItem.query.get(item_id)
+        return db.session.get(MenuItem, item_id)
 
     def list_menu_items(
         self,

@@ -1,10 +1,11 @@
+from app.extensions import db
 from app.models import Order
 from app.repositories.base import BaseRepository
 
 
 class OrderRepository(BaseRepository):
     def get_by_id(self, order_id: int) -> Order | None:
-        return Order.query.get(order_id)
+        return db.session.get(Order, order_id)
 
     def list_by_customer(self, customer_id: int) -> list[Order]:
         return (
