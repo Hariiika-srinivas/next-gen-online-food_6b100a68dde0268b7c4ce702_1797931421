@@ -9,7 +9,8 @@ export type OrderStatus =
   | 'READY_FOR_PICKUP'
   | 'PICKED_UP'
   | 'DELIVERED'
-  | 'REJECTED';
+  | 'REJECTED'
+  | 'CANCELLED';
 
 export interface User {
   id: number;
@@ -181,4 +182,21 @@ export interface CatalogValidationReport {
   suspectedMismatches: Array<{ name: string; region: string; imageUrl: string; reason: string }>;
   repeatedDescriptions: Array<{ description: string; items: string[] }>;
   duplicateNames: Array<{ name: string; count: number }>;
+}
+
+export interface NotificationRecord {
+  id: number;
+  notificationId: string;
+  orderId: number;
+  orderNumber: string;
+  eventType: string;
+  recipientRole: UserRole;
+  recipientId: number | null;
+  subject: string;
+  message: string;
+  channel: 'AWS_SNS' | 'LOCAL_MOCK' | string;
+  simulated: boolean;
+  deliveryStatus: string;
+  messageId: string;
+  createdAt: string;
 }

@@ -8,6 +8,7 @@ const STATUS_LABELS: Record<OrderStatus, string> = {
   PICKED_UP: 'Out for Delivery',
   DELIVERED: 'Delivered',
   REJECTED: 'Rejected',
+  CANCELLED: 'Cancelled',
 };
 
 const STATUS_COLORS: Record<OrderStatus, string> = {
@@ -18,6 +19,7 @@ const STATUS_COLORS: Record<OrderStatus, string> = {
   PICKED_UP: 'text-indigo-800',
   DELIVERED: 'text-emerald-800',
   REJECTED: 'text-red-700',
+  CANCELLED: 'text-stone-600',
 };
 
 export function formatOrderStatus(status: OrderStatus | string): string {

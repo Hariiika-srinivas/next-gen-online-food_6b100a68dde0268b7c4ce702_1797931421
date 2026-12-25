@@ -12,6 +12,7 @@ class OrderStatus(str, Enum):
     PICKED_UP = "PICKED_UP"
     DELIVERED = "DELIVERED"
     REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
 
 
 class Order(db.Model):

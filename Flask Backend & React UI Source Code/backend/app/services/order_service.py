@@ -4,6 +4,7 @@ import uuid
 from app.extensions import db
 from app.models import Order, OrderItem, OrderStatus, User, UserRole
 from app.repositories import OrderRepository, RestaurantRepository
+from app.services.notification_service import dispatch_order_event
 from app.utils import ApiError, require_fields, validate_positive_int
 from app.utils.availability import evaluate_dish_availability
 
@@ -96,7 +97,9 @@ class OrderService:
             total=total,
             items=order_items,
         )
-        return self.orders.save(order)
+        saved = self.orders.save(order)
+        dispatch_order_event(OrderStatus.PLACED.value, saved.to_dict())
+        return saved
 
     def validate_cart(self, data: dict) -> dict:
         restaurant_id = validate_positive_int(data.get("restaurantId"), "restaurantId", max_value=10**9)
@@ -175,4 +178,23 @@ class OrderService:
 
         order.status = target
         db.session.commit()
+        dispatch_order_event(target, order.to_dict())
+        return order
+
+    def customer_cancel_order(self, customer: User, order_id: int) -> Order:
+        order = self.orders.get_by_id(order_id)
+        if not order:
+            raise ApiError("Order not found", 404)
+        if order.customer_id != customer.id:
+            raise ApiError("You can only cancel your own orders", 403)
+        if order.delivery is not None or order.status not in {
+            OrderStatus.PLACED.value,
+            OrderStatus.ACCEPTED.value,
+        }:
+            raise ApiError(
+                f"Orders in status {order.status} cannot be cancelled", 400
+            )
+        order.status = OrderStatus.CANCELLED.value
+        db.session.commit()
+        dispatch_order_event(OrderStatus.CANCELLED.value, order.to_dict())
         return order

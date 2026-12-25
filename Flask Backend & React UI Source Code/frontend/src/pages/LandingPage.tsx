@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -12,7 +12,14 @@ import {
   Store,
   Tag,
 } from 'lucide-react';
-import { apiClient } from '../api/client';
+import {
+  fetchMenuItemsCached,
+  fetchRestaurantsCached,
+  getCachedMenuItems,
+  getCachedRestaurants,
+  isMenuItemsCacheFresh,
+  isRestaurantsCacheFresh,
+} from '../api/catalogCache';
 import { useCart } from '../context/CartContext';
 import { useToast } from '../context/ToastContext';
 import { HERO_IMAGE, IMAGE_BY_KEY, resolveFoodImage } from '../imageAssets';
@@ -83,62 +90,85 @@ const SAMPLE_TESTIMONIALS = [
   },
 ];
 
+function sliceLandingData(allRestaurants: Restaurant[], allItems: MenuItem[]) {
+  return {
+    indianRestaurants: allRestaurants.filter((r) => r.cuisineOrigin === 'INDIAN').slice(0, 6),
+    popularIndian: allItems.filter((i) => i.cuisineOrigin === 'INDIAN' && i.isTrending).slice(0, 8),
+    streetFood: allItems
+      .filter(
+        (i) =>
+          i.cuisineOrigin === 'INDIAN' &&
+          (i.category.toLowerCase().includes('street food') ||
+            (i.tags || []).some((t) => t.toLowerCase().includes('street food')))
+      )
+      .slice(0, 8),
+    internationalDishes: allItems.filter((i) => i.cuisineOrigin === 'INTERNATIONAL').slice(0, 4),
+    internationalRestaurants: allRestaurants
+      .filter((r) => r.cuisineOrigin === 'INTERNATIONAL')
+      .slice(0, 5),
+  };
+}
+
 export function LandingPage() {
-  const [indianRestaurants, setIndianRestaurants] = useState<Restaurant[]>([]);
-  const [popularIndian, setPopularIndian] = useState<MenuItem[]>([]);
-  const [streetFood, setStreetFood] = useState<MenuItem[]>([]);
-  const [internationalDishes, setInternationalDishes] = useState<MenuItem[]>([]);
-  const [internationalRestaurants, setInternationalRestaurants] = useState<Restaurant[]>([]);
+  const cachedRest = getCachedRestaurants({ sort: 'popularity' });
+  const cachedItems = getCachedMenuItems({ sort: 'popularity' });
+  const initialSliced = cachedRest && cachedItems ? sliceLandingData(cachedRest, cachedItems) : null;
+
+  const [indianRestaurants, setIndianRestaurants] = useState<Restaurant[]>(
+    initialSliced?.indianRestaurants ?? []
+  );
+  const [popularIndian, setPopularIndian] = useState<MenuItem[]>(
+    initialSliced?.popularIndian ?? []
+  );
+  const [streetFood, setStreetFood] = useState<MenuItem[]>(initialSliced?.streetFood ?? []);
+  const [internationalDishes, setInternationalDishes] = useState<MenuItem[]>(
+    initialSliced?.internationalDishes ?? []
+  );
+  const [internationalRestaurants, setInternationalRestaurants] = useState<Restaurant[]>(
+    initialSliced?.internationalRestaurants ?? []
+  );
   const [searchText, setSearchText] = useState('');
   const [location, setLocation] = useState(() => getSavedLocation());
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialSliced);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
 
   const { addItem } = useCart();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      try {
-        const [indRestRes, indDishRes, streetRes, intlDishRes, intlRestRes] = await Promise.all([
-          apiClient.get<{ restaurants: Restaurant[] }>('/customer/restaurants', {
-            params: { cuisineOrigin: 'INDIAN', sort: 'rating' },
-          }),
-          apiClient.get<{ items: MenuItem[] }>('/customer/menu-items', {
-            params: { cuisineOrigin: 'INDIAN', trending: 'true', sort: 'popularity' },
-          }),
-          apiClient.get<{ items: MenuItem[] }>('/customer/menu-items', {
-            params: { cuisineOrigin: 'INDIAN', category: 'street food' },
-          }),
-          apiClient.get<{ items: MenuItem[] }>('/customer/menu-items', {
-            params: { cuisineOrigin: 'INTERNATIONAL', sort: 'popularity' },
-          }),
-          apiClient.get<{ restaurants: Restaurant[] }>('/customer/restaurants', {
-            params: { cuisineOrigin: 'INTERNATIONAL', sort: 'rating' },
-          }),
-        ]);
-
-        if (active) {
-          setIndianRestaurants(indRestRes.data.restaurants.slice(0, 6));
-          setPopularIndian(indDishRes.data.items.slice(0, 8));
-          setStreetFood(streetRes.data.items.slice(0, 8));
-          setInternationalDishes(intlDishRes.data.items.slice(0, 4));
-          setInternationalRestaurants(intlRestRes.data.restaurants.slice(0, 5));
-        }
-      } catch {
-        // Leave empty states gracefully if backend is unreachable
-      } finally {
-        if (active) setLoading(false);
-      }
+  const loadLanding = useCallback(async (force = false) => {
+    const hasCache = Boolean(
+      getCachedRestaurants({ sort: 'popularity' }) && getCachedMenuItems({ sort: 'popularity' })
+    );
+    if (!force && hasCache && isRestaurantsCacheFresh({ sort: 'popularity' }) && isMenuItemsCacheFresh({ sort: 'popularity' })) {
+      return;
     }
-    void load();
-    return () => {
-      active = false;
-    };
+    if (!hasCache) setLoading(true);
+    setLoadError(null);
+    try {
+      const [allRestaurants, allItems] = await Promise.all([
+        fetchRestaurantsCached({ sort: 'popularity' }, { force }),
+        fetchMenuItemsCached({ sort: 'popularity' }, { force }),
+      ]);
+      const sliced = sliceLandingData(allRestaurants, allItems);
+      setIndianRestaurants(sliced.indianRestaurants);
+      setPopularIndian(sliced.popularIndian);
+      setStreetFood(sliced.streetFood);
+      setInternationalDishes(sliced.internationalDishes);
+      setInternationalRestaurants(sliced.internationalRestaurants);
+    } catch {
+      if (!hasCache) {
+        setLoadError('Unable to load menus right now. Please check the server and retry.');
+      }
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadLanding();
+  }, [loadLanding]);
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
@@ -367,7 +397,18 @@ export function LandingPage() {
               </Link>
             </div>
 
-            {loading ? (
+            {loadError ? (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-6 py-8 text-center">
+                <p className="text-sm font-medium text-red-900">{loadError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadLanding(true)}
+                  className="mt-3 rounded-lg bg-[#C2410C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#9A3412]"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : loading ? (
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
                 {[1, 2, 3, 4].map((n) => (
                   <div key={n} className="h-80 animate-pulse rounded-xl bg-stone-200/70" />
@@ -487,16 +528,24 @@ export function LandingPage() {
               </Link>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
-              {streetFood.map((item) => (
-                <FoodCard
-                  key={item.id}
-                  item={item}
-                  onAdd={handleQuickAdd}
-                  compact
-                />
-              ))}
-            </div>
+            {loading ? (
+              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-80 animate-pulse rounded-xl bg-stone-200/70" />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                {streetFood.map((item) => (
+                  <FoodCard
+                    key={item.id}
+                    item={item}
+                    onAdd={handleQuickAdd}
+                    compact
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </section>
 
@@ -532,16 +581,24 @@ export function LandingPage() {
             ))}
           </div>
 
-          <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {internationalDishes.map((item) => (
-              <FoodCard
-                key={item.id}
-                item={item}
-                onAdd={handleQuickAdd}
-                compact
-              />
-            ))}
-          </div>
+          {loading ? (
+            <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="h-80 animate-pulse rounded-xl bg-stone-200/70" />
+              ))}
+            </div>
+          ) : (
+            <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+              {internationalDishes.map((item) => (
+                <FoodCard
+                  key={item.id}
+                  item={item}
+                  onAdd={handleQuickAdd}
+                  compact
+                />
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Three Dedicated Workspaces */}

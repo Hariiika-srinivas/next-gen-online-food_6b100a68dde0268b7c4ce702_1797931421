@@ -8,7 +8,14 @@ from werkzeug.exceptions import HTTPException
 
 from app.config import BASE_DIR, CONFIG_MAP, apply_runtime_env
 from app.extensions import cors, db, jwt
-from app.routes import auth_bp, customer_bp, delivery_bp, orders_bp, restaurant_bp
+from app.routes import (
+    auth_bp,
+    customer_bp,
+    delivery_bp,
+    notifications_bp,
+    orders_bp,
+    restaurant_bp,
+)
 from app.utils import ApiError
 
 
@@ -47,18 +54,40 @@ def create_app(config_name: str | None = None) -> Flask:
     app.register_blueprint(restaurant_bp, url_prefix="/api/restaurant")
     app.register_blueprint(delivery_bp, url_prefix="/api/delivery")
     app.register_blueprint(orders_bp, url_prefix="/api/orders")
+    app.register_blueprint(notifications_bp, url_prefix="/api/notifications")
 
     _register_error_handlers(app)
     _register_jwt_handlers(app)
 
     @app.get("/api/health")
     def health_check():
+        from app.services.dynamodb_bridge import get_active_data_backend
+        from app.services.notification_service import get_notification_mode
+
+        configured_data = (app.config.get("DATA_BACKEND") or get_active_data_backend()).lower()
+        configured_notif = (app.config.get("NOTIFICATION_BACKEND") or "mock").lower()
+        topic_arn = (app.config.get("SNS_ORDER_TOPIC_ARN") or "").strip()
+        active_notif = (
+            "mock"
+            if app.config.get("TESTING")
+            else ("sns" if configured_notif == "sns" and topic_arn else get_notification_mode())
+        )
         return jsonify({
             "status": "ok",
             "service": "next-gen-online-food-api",
-            "milestone": "1",
+            "framework": "flask",
+            "milestone": "1-6",
             "environment": app.config.get("ENV_NAME", "development"),
-            "database": "sqlite",
+            "database": "dynamodb" if configured_data == "dynamodb" else "sqlite",
+            "dataBackend": configured_data,
+            "activeOrmDatabase": "sqlite",
+            "configuredNotificationBackend": configured_notif,
+            "notificationBackend": active_notif,
+            "awsRegion": app.config.get("AWS_REGION", "ap-south-1"),
+            "iamRole": "FoodDeliveryEC2Role",
+            "snsTopicName": os.getenv("SNS_TOPIC_NAME", "nextgen-food-order-events"),
+            "snsTopicConfigured": bool(topic_arn),
+            "awsLive": configured_data == "dynamodb" or active_notif == "sns",
         }), 200
 
     with app.app_context():

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, MapPin, ShoppingBag } from 'lucide-react';
+import { prefetchCatalogView, prefetchFullCatalog } from '../../api/catalogCache';
 import { useAuth } from '../../context/AuthContext';
 import { useCart } from '../../context/CartContext';
 
@@ -41,7 +42,17 @@ export function Navbar({ onOpenCart, location, onLocationChange }: NavbarProps) 
   const { isAuthenticated, user, logout, homePathForRole } = useAuth();
   const { totalCount } = useCart();
   const navigate = useNavigate();
+  const { pathname, search } = useLocation();
   const [localLoc, setLocalLoc] = useState<string>(() => getSavedLocation());
+
+  const params = new URLSearchParams(search);
+  const isDiscoverActive = pathname === '/';
+  const isStreetFoodActive =
+    pathname === '/customer' && (params.get('category') || '').toLowerCase() === 'street food';
+  const isIndianActive =
+    pathname === '/customer' &&
+    !isStreetFoodActive &&
+    (params.get('cuisineOrigin') || '').toUpperCase() === 'INDIAN';
 
   const activeLocation = location ?? localLoc;
 
@@ -88,18 +99,33 @@ export function Navbar({ onOpenCart, location, onLocationChange }: NavbarProps) 
           className="hidden items-center gap-7 text-sm font-medium text-stone-600 md:flex"
           aria-label="Main"
         >
-          <Link to="/" className="transition-colors hover:text-[#1C1917] whitespace-nowrap shrink-0">
+          <Link
+            to="/"
+            onMouseEnter={() => prefetchFullCatalog()}
+            onFocus={() => prefetchFullCatalog()}
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              isDiscoverActive ? 'font-semibold text-[#C2410C]' : 'hover:text-[#1C1917]'
+            }`}
+          >
             Discover
           </Link>
           <Link
             to="/customer?cuisineOrigin=INDIAN"
-            className="transition-colors hover:text-[#1C1917] whitespace-nowrap shrink-0"
+            onMouseEnter={() => prefetchCatalogView({ cuisineOrigin: 'INDIAN', sort: 'popularity' })}
+            onFocus={() => prefetchCatalogView({ cuisineOrigin: 'INDIAN', sort: 'popularity' })}
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              isIndianActive ? 'font-semibold text-[#C2410C]' : 'hover:text-[#1C1917]'
+            }`}
           >
             Indian Kitchens
           </Link>
           <Link
             to="/customer?category=Street%20Food"
-            className="transition-colors hover:text-[#1C1917] whitespace-nowrap shrink-0"
+            onMouseEnter={() => prefetchCatalogView({ category: 'Street Food', sort: 'popularity' })}
+            onFocus={() => prefetchCatalogView({ category: 'Street Food', sort: 'popularity' })}
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              isStreetFoodActive ? 'font-semibold text-[#C2410C]' : 'hover:text-[#1C1917]'
+            }`}
           >
             Street Food
           </Link>

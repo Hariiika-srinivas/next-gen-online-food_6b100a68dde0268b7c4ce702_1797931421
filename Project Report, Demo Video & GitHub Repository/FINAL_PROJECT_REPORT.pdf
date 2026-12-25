@@ -1,0 +1,181 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Length 3099 >>
+stream
+BT
+/F1 9 Tf
+45 752 Td
+13 TL
+(FINAL PROJECT REPORT) Tj T*
+(NEXT-GEN ONLINE FOOD DELIVERY PLATFORM POWERED BY FLASK AND AWS EC2, DYNAMODB, IAM, AND) Tj T*
+(SNS) Tj T*
+() Tj T*
+(- **Leader:** M Harika) Tj T*
+(- **Team Members:** M Harika, mbibimariyam5, sakshibavikatti4, likithamacherla859,) Tj T*
+(marathidhanalakshmi5) Tj T*
+(- **Repository:** `https://github.com/Hariiika-srinivas/next-gen-online-) Tj T*
+(food_6b100a68dde0268b7c4ce702_1797931421`) Tj T*
+(- **Budget Policy:** Strict Rs. 0 / $0.00 AWS spend \(no paid AWS resources created\)) Tj T*
+() Tj T*
+(---) Tj T*
+() Tj T*
+(1. PROBLEM STATEMENT & OBJECTIVES) Tj T*
+(Traditional food delivery applications struggle with coordinating customers, restaurant) Tj T*
+(kitchens, and delivery riders concurrently while keeping credentials and role permissions) Tj T*
+(isolated. This platform delivers a modular, role-based web application \(Flask +) Tj T*
+(React/TypeScript/Tailwind CSS\) architected for Amazon EC2 hosting, Amazon DynamoDB) Tj T*
+(persistence, Amazon SNS lifecycle notifications, and least-privilege AWS IAM access) Tj T*
+(control.) Tj T*
+() Tj T*
+(2. SYSTEM ARCHITECTURE) Tj T*
+(```text) Tj T*
+(Browser -> Nginx \(:80/:443\)) Tj T*
+(              |-> React 19 + TypeScript + Tailwind CSS \(frontend/dist\)) Tj T*
+(              |-> /images/ \(87 real dish/studio photos\)) Tj T*
+(              |-> /api/ -> Gunicorn \(127.0.0.1:5000\) -> Flask App Factory) Tj T*
+(                              |-> Auth / Customer / Restaurant / Delivery / Orders /) Tj T*
+(Notifications Blueprints) Tj T*
+(                              |-> Data Layer: SQLite \(local\) | DynamoDBLocalMockStore |) Tj T*
+(Boto3DynamoDBStore \(PAY_PER_REQUEST\)) Tj T*
+(                              |-> Messaging: LocalNotificationAdapter \(simulated=true\) |) Tj T*
+(Boto3SNSNotificationAdapter \(AWS SNS\)) Tj T*
+(                              |-> Security: FoodDeliveryEC2Role \(IMDSv2, least-privilege) Tj T*
+(IAM policy\)) Tj T*
+(```) Tj T*
+() Tj T*
+(> **Backend clarification:** The primary SkillWallet production backend is **Python) Tj T*
+(Flask** \(`Flask Backend & React UI Source Code/backend/`\) served through **Gunicorn**) Tj T*
+(behind **Nginx**. The root `server.ts` exists solely as a local preview adapter inside AI) Tj T*
+(Studio's Node.js-only container and is **not** used in EC2 production deployment.) Tj T*
+() Tj T*
+(3. BLOOM'S TAXONOMY MAPPING) Tj T*
+(1. **Apply** - Flask application factory \(`create_app\(\)`\), REST blueprints, JWT auth +) Tj T*
+(revocation, React role dashboards.) Tj T*
+(2. **Analyze** - 7-table DynamoDB schema with composite keys and GSIs \(`gsi_email`,) Tj T*
+(`gsi_owner`, `gsi_customer_orders`, `gsi_restaurant_orders`, `gsi_status_orders`,) Tj T*
+(`gsi_order`, `gsi_partner_deliveries`, `gsi_food_item`, `gsi_origin_category`,) Tj T*
+(`gsi_recipient_role`\).) Tj T*
+(3. **Apply** - Python Boto3 integration modules for DynamoDB and Amazon SNS with env-) Tj T*
+(driven mock/live switching.) Tj T*
+(4. **Analyze** - Performance & cost analysis: `PAY_PER_REQUEST` eliminates idle RCU/WCU) Tj T*
+(Page 1 of 3) Tj
+ET
+endstream
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 3 0 R >>
+endobj
+5 0 obj
+<< /Length 3709 >>
+stream
+BT
+/F1 9 Tf
+45 752 Td
+13 TL
+(charges; GSI `Query` avoids full-table `Scan` operations.) Tj T*
+(5. **Evaluate** - Security hardening: PBKDF2/scrypt password hashing, JWT blocklist,) Tj T*
+(backend-enforced RBAC and resource ownership, strict `127.0.0.1:5000` Gunicorn binding,) Tj T*
+(least-privilege `FoodDeliveryEC2Role` policy.) Tj T*
+(6. **Create** - Production-ready Ubuntu EC2 package \(Nginx, Gunicorn, systemd,) Tj T*
+(`deploy.sh`\) and verifiable E2E workflows.) Tj T*
+() Tj T*
+(4. CATALOGUE & TIME-AWARE AVAILABILITY \(MILESTONE 1\)) Tj T*
+(- **80 dishes** across **15 kitchens**: 64 Indian \(80% - North, South, East, West\) and 16) Tj T*
+(International \(20%\).) Tj T*
+(- All prices in **INR \(Rs. \)** with server-side computation \(free delivery >= Rs. 399,) Tj T*
+(otherwise Rs. 39; GST 5%; delivery partner payout Rs. 45/order\).) Tj T*
+(- Real dish photography \(21 studio images + 66 regional dish photos\), validated for) Tj T*
+(missing files, duplicates, and SHA-256 uniqueness \(`isClean: true`\).) Tj T*
+(- Restaurant and dish operating hours evaluated in `Asia/Kolkata` timezone and re-) Tj T*
+(validated on the backend during `POST /api/orders`.) Tj T*
+() Tj T*
+(5. DYNAMODB SCHEMA DESIGN \(MILESTONE 2\)) Tj T*
+(All tables use `PAY_PER_REQUEST` billing to eliminate idle capacity charges:) Tj T*
+(- `nextgen_food_users` \(PK: `user_id`; GSIs: `gsi_email`, `gsi_role`\)) Tj T*
+(- `nextgen_food_restaurants` \(PK: `restaurant_id`; GSIs: `gsi_owner`, `gsi_origin_region`\)) Tj T*
+(- `nextgen_food_menus` \(PK: `restaurant_id`, SK: `food_item_id`; GSIs: `gsi_food_item`,) Tj T*
+(`gsi_origin_category`\)) Tj T*
+(- `nextgen_food_orders` \(PK: `order_id`; GSIs: `gsi_customer_orders`,) Tj T*
+(`gsi_restaurant_orders`, `gsi_status_orders`\)) Tj T*
+(- `nextgen_food_delivery` \(PK: `delivery_id`; GSIs: `gsi_order`, `gsi_partner_deliveries`\)) Tj T*
+(- `nextgen_food_revoked_tokens` \(PK: `jti`\)) Tj T*
+(- `nextgen_food_notifications` \(PK: `order_id`, SK: `notification_id`; GSI:) Tj T*
+(`gsi_recipient_role`\)) Tj T*
+() Tj T*
+(6. AMAZON SNS NOTIFICATION ARCHITECTURE \(MILESTONE 3\)) Tj T*
+(Uses a single Standard SNS topic \(`nextgen-food-order-events`\) with `MessageAttributes`) Tj T*
+(\(`recipientRole`, `eventType`, `orderNumber`\) to support subscription filtering without) Tj T*
+(creating extra topics. Lifecycle triggers cover `PLACED`, `ACCEPTED`, `REJECTED`,) Tj T*
+(`CANCELLED`, `PREPARING`, `READY_FOR_PICKUP`, `ASSIGNED`, `PICKED_UP`, and `DELIVERED`. In) Tj T*
+(local mode \(`NOTIFICATION_BACKEND=mock`\), notifications are stored locally with `channel:) Tj T*
+("LOCAL_MOCK"` and `simulated: true`.) Tj T*
+() Tj T*
+(7. IAM LEAST-PRIVILEGE & EC2 DEPLOYMENT \(MILESTONES 4 & 5\)) Tj T*
+(- Uses the manually created **`FoodDeliveryEC2Role`** IAM role \(trusted entity) Tj T*
+(`ec2.amazonaws.com`, no duplicate role created\).) Tj T*
+(- `delivery-ec2-app-policy.json` grants exact table-level CRUD/Query \(`GetItem`,) Tj T*
+(`PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `DescribeTable` - no `Scan`, no) Tj T*
+(`BatchGetItem`, no wildcard table names\) scoped to the 7 application tables + their) Tj T*
+(`/index/*` ARNs, plus `sns:Publish` strictly on `arn:aws:sns:ap-) Tj T*
+(south-1:<AWS_ACCOUNT_ID>:nextgen-food-order-events`.) Tj T*
+(- No hardcoded AWS keys exist in code or frontend bundles.) Tj T*
+(- Security group exposes ports `80`/`443` \(and `22` restricted to `<YOUR_PUBLIC_IP>/32`\).) Tj T*
+(Ports `5000` \(Gunicorn\) and `3000` \(Vite\) remain blocked from the internet.) Tj T*
+() Tj T*
+(8. HONEST LIVE VS SIMULATED DISCLOSURE & LIMITATIONS) Tj T*
+(- **Verified locally:** React TypeScript lint & production build, live preview server E2E) Tj T*
+(Page 2 of 3) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 755 >>
+stream
+BT
+/F1 9 Tf
+45 752 Td
+13 TL
+(customer/restaurant/delivery/notification/cancellation lifecycle, catalog image integrity) Tj T*
+(audit \(`80/80` clean\), Python `unittest` suites for DynamoDB & SNS adapters, dry-run AWS) Tj T*
+(provisioning scripts, and JSON validation of IAM/SG policies.) Tj T*
+(- **Not live-AWS-verified:** Live Amazon DynamoDB tables, live Amazon SNS topic) Tj T*
+(publishing, IAM role creation, and live EC2 instance hosting require user AWS account) Tj T*
+(credentials and Free Tier billing verification to keep costs at **Rs. 0**.) Tj T*
+(- **Future enhancements:** Automated HTTPS via Certbot, live payment gateway integration,) Tj T*
+(WebSocket real-time rider GPS tracking, and CI/CD via GitHub Actions.) Tj T*
+(Page 3 of 3) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000148 00000 n 
+0000003299 00000 n 
+0000003425 00000 n 
+0000007186 00000 n 
+0000007312 00000 n 
+0000008118 00000 n 
+0000008244 00000 n 
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+8293
+%%EOF

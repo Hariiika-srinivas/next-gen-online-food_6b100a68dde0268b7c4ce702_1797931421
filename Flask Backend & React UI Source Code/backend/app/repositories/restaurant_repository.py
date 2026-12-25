@@ -1,3 +1,5 @@
+from sqlalchemy.orm import joinedload, selectinload
+
 from app.extensions import db
 from app.models import MenuItem, Restaurant
 from app.repositories.base import BaseRepository
@@ -14,7 +16,7 @@ class RestaurantRepository(BaseRepository):
         max_price: float | None = None,
         sort: str = "popularity",
     ) -> list[Restaurant]:
-        restaurants = Restaurant.query.all()
+        restaurants = Restaurant.query.options(selectinload(Restaurant.menu_items)).all()
         results: list[Restaurant] = []
         term = search.strip().lower()
         cat = category.strip().lower()
@@ -89,7 +91,11 @@ class RestaurantRepository(BaseRepository):
         return results
 
     def get_by_id(self, restaurant_id: int) -> Restaurant | None:
-        return db.session.get(Restaurant, restaurant_id)
+        return (
+            Restaurant.query.options(selectinload(Restaurant.menu_items))
+            .filter_by(id=restaurant_id)
+            .first()
+        )
 
     def get_by_owner(self, owner_id: int) -> Restaurant | None:
         return Restaurant.query.filter_by(owner_id=owner_id).first()
@@ -108,7 +114,11 @@ class RestaurantRepository(BaseRepository):
         max_price: float | None = None,
         sort: str = "popularity",
     ) -> list[MenuItem]:
-        items = MenuItem.query.filter_by(is_available=True).all()
+        items = (
+            MenuItem.query.options(joinedload(MenuItem.restaurant))
+            .filter_by(is_available=True)
+            .all()
+        )
         term = search.strip().lower()
         cat = category.strip().lower()
         reg = region.strip().lower()

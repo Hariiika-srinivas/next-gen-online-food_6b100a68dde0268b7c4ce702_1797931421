@@ -17,6 +17,13 @@ export function OrderTimeline({ status }: { status: OrderStatus }) {
       </div>
     );
   }
+  if (status === 'CANCELLED') {
+    return (
+      <div className="rounded-lg border border-stone-200 bg-stone-100 px-4 py-3 text-sm font-medium text-stone-700">
+        This order was cancelled before dispatch.
+      </div>
+    );
+  }
 
   const currentIdx = FLOW.findIndex((step) => step.key === status);
 

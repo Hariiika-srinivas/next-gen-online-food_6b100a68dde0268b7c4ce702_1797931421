@@ -2,6 +2,7 @@ from app.extensions import db
 from app.models import Delivery, DeliveryStatus, Order, OrderStatus, User
 from app.models.user import utcnow
 from app.repositories import DeliveryRepository, OrderRepository
+from app.services.notification_service import dispatch_order_event
 from app.utils import ApiError
 
 
@@ -30,7 +31,13 @@ class DeliveryService:
             pickup_address=order.restaurant.address if order.restaurant else "",
             dropoff_address=order.delivery_address,
         )
-        return self.deliveries.save(delivery)
+        saved = self.deliveries.save(delivery)
+        dispatch_order_event(
+            DeliveryStatus.ASSIGNED.value,
+            order.to_dict(),
+            delivery_dict=saved.to_dict(),
+        )
+        return saved
 
     def mark_picked_up(self, partner: User, delivery_id: int) -> Delivery:
         delivery = self.deliveries.get_by_id(delivery_id)
@@ -45,6 +52,11 @@ class DeliveryService:
         delivery.picked_up_at = utcnow()
         delivery.order.status = OrderStatus.PICKED_UP.value
         db.session.commit()
+        dispatch_order_event(
+            OrderStatus.PICKED_UP.value,
+            delivery.order.to_dict(),
+            delivery_dict=delivery.to_dict(),
+        )
         return delivery
 
     def mark_delivered(self, partner: User, delivery_id: int) -> Delivery:
@@ -60,6 +72,11 @@ class DeliveryService:
         delivery.delivered_at = utcnow()
         delivery.order.status = OrderStatus.DELIVERED.value
         db.session.commit()
+        dispatch_order_event(
+            OrderStatus.DELIVERED.value,
+            delivery.order.to_dict(),
+            delivery_dict=delivery.to_dict(),
+        )
         return delivery
 
     def get_dashboard_stats(self, partner: User) -> dict:

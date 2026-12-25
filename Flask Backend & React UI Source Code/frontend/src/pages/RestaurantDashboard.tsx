@@ -23,6 +23,7 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { apiClient, extractErrorMessage } from '../api/client';
+import { invalidateCatalogCache } from '../api/catalogCache';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { IMAGE_PRESET_OPTIONS, resolveOptionalFoodImage } from '../imageAssets';
@@ -305,6 +306,7 @@ export function RestaurantDashboard() {
         await apiClient.post('/restaurant/menu', payload);
         showToast(`Added ${payload.name} to menu`, 'success');
       }
+      invalidateCatalogCache();
       setShowItemForm(false);
       await loadDashboard();
     } catch (err) {
@@ -319,6 +321,7 @@ export function RestaurantDashboard() {
       await apiClient.put(`/restaurant/menu/${item.id}`, {
         isAvailable: !item.isAvailable,
       });
+      invalidateCatalogCache();
       showToast(`${item.name} marked ${!item.isAvailable ? 'available' : 'unavailable'}`, 'success');
       await loadDashboard();
     } catch (err) {
@@ -330,6 +333,7 @@ export function RestaurantDashboard() {
     if (!deleteTarget) return;
     try {
       await apiClient.delete(`/restaurant/menu/${deleteTarget.id}`);
+      invalidateCatalogCache();
       showToast(`Deleted ${deleteTarget.name}`, 'success');
       setDeleteTarget(null);
       await loadDashboard();
@@ -368,6 +372,7 @@ export function RestaurantDashboard() {
         closeTime: restCloseTime,
         operatingDays: restOperatingDays,
       });
+      invalidateCatalogCache();
       showToast('Restaurant profile saved', 'success');
       await loadDashboard();
     } catch (err) {

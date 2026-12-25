@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, UtensilsCrossed } from 'lucide-react';
+import { ArrowLeft, Bell, UtensilsCrossed } from 'lucide-react';
 import { apiClient, extractErrorMessage } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { resolveOptionalFoodImage } from '../imageAssets';
@@ -9,7 +9,7 @@ import { Footer } from '../components/ui/Footer';
 import { OrderTimeline } from '../components/OrderTimeline';
 import { StatusText } from '../components/ui/StatusText';
 import { formatINR } from '../utils/currency';
-import type { OrderRecord } from '../types';
+import type { NotificationRecord, OrderRecord } from '../types';
 
 function OrderItemThumb({ imageUrl, name }: { imageUrl?: string | null; name: string }) {
   const thumb = resolveOptionalFoodImage(imageUrl);
@@ -42,6 +42,9 @@ export function OrderDetailPage() {
   const { orderId } = useParams();
   const { user, homePathForRole } = useAuth();
   const [order, setOrder] = useState<OrderRecord | null>(null);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [notificationsSimulated, setNotificationsSimulated] = useState<boolean>(true);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -51,8 +54,19 @@ export function OrderDetailPage() {
       setLoading(true);
       setError(null);
       try {
-        const { data } = await apiClient.get<{ order: OrderRecord }>(`/orders/${orderId}`);
-        if (active) setOrder(data.order);
+        const [{ data: orderData }, { data: notifData }] = await Promise.all([
+          apiClient.get<{ order: OrderRecord }>(`/orders/${orderId}`),
+          apiClient
+            .get<{ notifications: NotificationRecord[]; simulated: boolean }>(
+              `/orders/${orderId}/notifications`
+            )
+            .catch(() => ({ data: { notifications: [], simulated: true } })),
+        ]);
+        if (active) {
+          setOrder(orderData.order);
+          setNotifications(notifData.notifications);
+          setNotificationsSimulated(notifData.simulated);
+        }
       } catch (err) {
         if (active) setError(extractErrorMessage(err, 'Unable to load order details'));
       } finally {
@@ -64,6 +78,33 @@ export function OrderDetailPage() {
       active = false;
     };
   }, [orderId]);
+
+  const canCancel =
+    Boolean(order) &&
+    user?.role === 'CUSTOMER' &&
+    order!.customerId === user.id &&
+    !order!.delivery &&
+    (order!.status === 'PLACED' || order!.status === 'ACCEPTED');
+
+  async function handleCancelOrder() {
+    if (!order || cancelling) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      const { data } = await apiClient.post<{ order: OrderRecord }>(`/orders/${order.id}/cancel`);
+      setOrder(data.order);
+      const { data: notifData } = await apiClient.get<{
+        notifications: NotificationRecord[];
+        simulated: boolean;
+      }>(`/orders/${order.id}/notifications`);
+      setNotifications(notifData.notifications);
+      setNotificationsSimulated(notifData.simulated);
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Unable to cancel order'));
+    } finally {
+      setCancelling(false);
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#FAF8F4]">
@@ -157,8 +198,47 @@ export function OrderDetailPage() {
                     <p className="mt-1 font-mono text-xs text-stone-500">{order.delivery.partnerPhone}</p>
                   </div>
                 )}
+                {canCancel && (
+                  <div className="border-t border-stone-100 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelOrder()}
+                      disabled={cancelling}
+                      className="rounded-lg border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                    >
+                      {cancelling ? 'Cancelling…' : 'Cancel Order'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
+
+            {notifications.length > 0 && (
+              <div className="border-t border-stone-200 pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-500">
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>Order Notifications</span>
+                  </h2>
+                  <span className="font-mono text-[11px] text-stone-500">
+                    {notificationsSimulated ? 'Local Mock Adapter (SNS-ready)' : 'Amazon SNS Live'}
+                  </span>
+                </div>
+                <ul className="mt-3 divide-y divide-stone-100 text-xs">
+                  {notifications.map((note) => (
+                    <li key={note.notificationId} className="flex flex-col gap-0.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                      <div>
+                        <p className="font-medium text-[#1C1917]">{note.subject}</p>
+                        <p className="text-stone-600">{note.message}</p>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] text-stone-400">
+                        {note.recipientRole} · {new Date(note.createdAt).toLocaleTimeString()}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
       </main>

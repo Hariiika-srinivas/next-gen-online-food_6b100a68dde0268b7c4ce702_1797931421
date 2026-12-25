@@ -206,7 +206,7 @@ class RestaurantService:
             sum(
                 float(o.subtotal)
                 for o in orders
-                if o.status != OrderStatus.REJECTED.value
+                if o.status not in {OrderStatus.REJECTED.value, OrderStatus.CANCELLED.value}
             ),
             2,
         )

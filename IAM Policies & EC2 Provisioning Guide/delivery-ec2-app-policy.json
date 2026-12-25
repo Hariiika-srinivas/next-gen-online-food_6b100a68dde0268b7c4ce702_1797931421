@@ -1,0 +1,42 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DynamoDBAppTablesExactLeastPrivilege",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:Query",
+        "dynamodb:DescribeTable"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_users",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_users/index/*",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_restaurants",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_restaurants/index/*",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_menus",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_menus/index/*",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_orders",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_orders/index/*",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_delivery",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_delivery/index/*",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_revoked_tokens",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_notifications",
+        "arn:aws:dynamodb:ap-south-1:<AWS_ACCOUNT_ID>:table/nextgen_food_notifications/index/*"
+      ]
+    },
+    {
+      "Sid": "SNSPublishOrderEventsTopicOnly",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": [
+        "arn:aws:sns:ap-south-1:<AWS_ACCOUNT_ID>:nextgen-food-order-events"
+      ]
+    }
+  ]
+}

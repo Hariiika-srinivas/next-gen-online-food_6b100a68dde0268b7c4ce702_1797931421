@@ -1,0 +1,42 @@
+{
+  "GroupName": "nextgen-food-ec2-sg",
+  "Description": "Security group for Next-Gen Online Food EC2 instance (no direct port 5000 exposure)",
+  "IngressRules": [
+    {
+      "Protocol": "tcp",
+      "Port": 22,
+      "Source": "<YOUR_PUBLIC_IP>/32",
+      "Purpose": "SSH administration restricted strictly to your own IP"
+    },
+    {
+      "Protocol": "tcp",
+      "Port": 80,
+      "Source": "0.0.0.0/0",
+      "Purpose": "Public HTTP access terminated at Nginx reverse proxy"
+    },
+    {
+      "Protocol": "tcp",
+      "Port": 443,
+      "Source": "0.0.0.0/0",
+      "Purpose": "Public HTTPS access terminated at Nginx (when TLS certificate is configured)"
+    }
+  ],
+  "BlockedPublicPorts": [
+    {
+      "Port": 5000,
+      "Reason": "Gunicorn/Flask binds to 127.0.0.1:5000 only behind Nginx"
+    },
+    {
+      "Port": 3000,
+      "Reason": "Vite dev server is never exposed in production; static dist/ is served by Nginx"
+    }
+  ],
+  "EgressRules": [
+    {
+      "Protocol": "tcp",
+      "Port": 443,
+      "Destination": "0.0.0.0/0",
+      "Purpose": "Outbound HTTPS calls to AWS DynamoDB, Amazon SNS, and apt/pip security updates"
+    }
+  ]
+}

@@ -27,7 +27,8 @@ type OrderStatus =
   | 'READY_FOR_PICKUP'
   | 'PICKED_UP'
   | 'DELIVERED'
-  | 'REJECTED';
+  | 'REJECTED'
+  | 'CANCELLED';
 
 const DELIVERY_FEE = 39;
 const FREE_DELIVERY_THRESHOLD = 399;
@@ -153,6 +154,23 @@ db.exec(`
     assigned_at TEXT NOT NULL,
     picked_up_at TEXT,
     delivered_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    notification_id TEXT UNIQUE NOT NULL,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    order_number TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    recipient_role TEXT NOT NULL,
+    recipient_id INTEGER,
+    subject TEXT NOT NULL,
+    message TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'LOCAL_MOCK',
+    simulated INTEGER NOT NULL DEFAULT 1,
+    delivery_status TEXT NOT NULL DEFAULT 'RECORDED_LOCALLY',
+    message_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
   );
 `);
 
@@ -465,6 +483,210 @@ function getOrderWithJoins(orderId: number) {
        WHERE o.id = ?`
     )
     .get(orderId) as SqlRow | undefined;
+}
+
+function mapNotification(row: SqlRow) {
+  return {
+    id: Number(row.id),
+    notificationId: String(row.notification_id),
+    orderId: Number(row.order_id),
+    orderNumber: String(row.order_number),
+    eventType: String(row.event_type),
+    recipientRole: String(row.recipient_role),
+    recipientId: row.recipient_id !== null && row.recipient_id !== undefined ? Number(row.recipient_id) : null,
+    subject: String(row.subject),
+    message: String(row.message),
+    channel: String(row.channel || 'LOCAL_MOCK'),
+    simulated: Boolean(row.simulated),
+    deliveryStatus: String(row.delivery_status || 'RECORDED_LOCALLY'),
+    messageId: String(row.message_id || ''),
+    createdAt: String(row.created_at),
+  };
+}
+
+function recordLifecycleNotifications(event: string, order: ReturnType<typeof mapOrder>) {
+  const evt = event.toUpperCase();
+  const orderNum = order.orderNumber;
+  const restName = order.restaurantName || 'the restaurant';
+  const restAddr = order.restaurantAddress || '';
+  const dropAddr = order.deliveryAddress || '';
+  const total = order.total.toFixed(2);
+  const partnerName = order.delivery?.partnerName || 'A delivery partner';
+  const partnerId = order.delivery?.partnerId ?? null;
+
+  const entries: Array<{
+    eventType: string;
+    recipientRole: UserRole;
+    recipientId: number | null;
+    subject: string;
+    message: string;
+  }> = [];
+
+  if (evt === 'PLACED') {
+    entries.push(
+      {
+        eventType: 'ORDER_PLACED',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Order ${orderNum} Confirmed`,
+        message: `Your order ${orderNum} (Rs. ${total}) has been placed with ${restName} and is awaiting confirmation.`,
+      },
+      {
+        eventType: 'RESTAURANT_NEW_ORDER',
+        recipientRole: 'RESTAURANT',
+        recipientId: order.restaurantId,
+        subject: `New Order ${orderNum} Action Required`,
+        message: `Incoming order ${orderNum} totaling Rs. ${total}. Please accept or reject in your kitchen dashboard.`,
+      }
+    );
+  } else if (evt === 'ACCEPTED') {
+    entries.push(
+      {
+        eventType: 'ORDER_ACCEPTED',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Order ${orderNum} Accepted`,
+        message: `${restName} accepted your order ${orderNum}. Kitchen preparation will begin shortly.`,
+      },
+      {
+        eventType: 'RESTAURANT_PREPARATION_UPDATE',
+        recipientRole: 'RESTAURANT',
+        recipientId: order.restaurantId,
+        subject: `Order ${orderNum} Accepted`,
+        message: `Order ${orderNum} moved to ACCEPTED. Mark PREPARING when cooking starts.`,
+      }
+    );
+  } else if (evt === 'REJECTED') {
+    entries.push({
+      eventType: 'ORDER_REJECTED',
+      recipientRole: 'CUSTOMER',
+      recipientId: order.customerId,
+      subject: `Order ${orderNum} Rejected`,
+      message: `${restName} was unable to accept order ${orderNum}. No charge has been processed.`,
+    });
+  } else if (evt === 'CANCELLED') {
+    entries.push(
+      {
+        eventType: 'ORDER_CANCELLED',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Order ${orderNum} Cancelled`,
+        message: `Your order ${orderNum} with ${restName} has been cancelled.`,
+      },
+      {
+        eventType: 'RESTAURANT_ORDER_CANCELLED',
+        recipientRole: 'RESTAURANT',
+        recipientId: order.restaurantId,
+        subject: `Customer Cancelled ${orderNum}`,
+        message: `Order ${orderNum} was cancelled by the customer before kitchen dispatch.`,
+      }
+    );
+  } else if (evt === 'PREPARING') {
+    entries.push(
+      {
+        eventType: 'ORDER_PREPARING',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Preparing Order ${orderNum}`,
+        message: `${restName} has started freshly preparing your order ${orderNum}.`,
+      },
+      {
+        eventType: 'RESTAURANT_PREPARATION_UPDATE',
+        recipientRole: 'RESTAURANT',
+        recipientId: order.restaurantId,
+        subject: `Order ${orderNum} Preparing`,
+        message: `Order ${orderNum} is now PREPARING. Mark READY_FOR_PICKUP once packed.`,
+      }
+    );
+  } else if (evt === 'READY_FOR_PICKUP') {
+    entries.push(
+      {
+        eventType: 'ORDER_READY_FOR_PICKUP',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Order ${orderNum} Ready for Pickup`,
+        message: `Your order ${orderNum} from ${restName} is packed and waiting for a delivery partner.`,
+      },
+      {
+        eventType: 'PARTNER_NEW_ASSIGNMENT',
+        recipientRole: 'DELIVERY_PARTNER',
+        recipientId: null,
+        subject: `Pickup Available: ${orderNum}`,
+        message: `Order ${orderNum} is ready at ${restName} (${restAddr}) for delivery to ${dropAddr}.`,
+      }
+    );
+  } else if (evt === 'ASSIGNED') {
+    entries.push(
+      {
+        eventType: 'DELIVERY_ASSIGNED',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Partner Assigned for ${orderNum}`,
+        message: `${partnerName} has accepted your delivery for order ${orderNum}.`,
+      },
+      {
+        eventType: 'PARTNER_PICKUP_INFO',
+        recipientRole: 'DELIVERY_PARTNER',
+        recipientId: partnerId,
+        subject: `Assigned Delivery ${orderNum}`,
+        message: `Pickup at ${restName}: ${restAddr}. Dropoff: ${dropAddr}.`,
+      }
+    );
+  } else if (evt === 'PICKED_UP') {
+    entries.push(
+      {
+        eventType: 'ORDER_OUT_FOR_DELIVERY',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Order ${orderNum} Out for Delivery`,
+        message: `${partnerName} picked up your order ${orderNum} from ${restName} and is on the way to ${dropAddr}.`,
+      },
+      {
+        eventType: 'PARTNER_DELIVERY_STATUS',
+        recipientRole: 'DELIVERY_PARTNER',
+        recipientId: partnerId,
+        subject: `Picked Up ${orderNum}`,
+        message: `Proceed to dropoff destination: ${dropAddr}.`,
+      }
+    );
+  } else if (evt === 'DELIVERED') {
+    entries.push(
+      {
+        eventType: 'ORDER_DELIVERED',
+        recipientRole: 'CUSTOMER',
+        recipientId: order.customerId,
+        subject: `Order ${orderNum} Delivered`,
+        message: `Your order ${orderNum} from ${restName} has been delivered. Enjoy your meal!`,
+      },
+      {
+        eventType: 'PARTNER_DELIVERY_STATUS',
+        recipientRole: 'DELIVERY_PARTNER',
+        recipientId: partnerId,
+        subject: `Completed Delivery ${orderNum}`,
+        message: `Delivery ${orderNum} marked DELIVERED. Estimated payout: Rs. ${DELIVERY_PAYOUT.toFixed(2)}.`,
+      }
+    );
+  }
+
+  const now = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO notifications (notification_id, order_id, order_number, event_type, recipient_role, recipient_id, subject, message, channel, simulated, delivery_status, message_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOCAL_MOCK', 1, 'RECORDED_LOCALLY', ?, ?)`
+  );
+  for (const entry of entries) {
+    stmt.run(
+      `ntf_${randomBytes(6).toString('hex')}`,
+      order.id,
+      orderNum,
+      entry.eventType,
+      entry.recipientRole,
+      entry.recipientId,
+      entry.subject.slice(0, 100),
+      entry.message.slice(0, 2000),
+      `mock-sns-${randomBytes(6).toString('hex')}`,
+      now
+    );
+  }
 }
 
 function seedDemoData() {
@@ -785,9 +1007,12 @@ async function startServer() {
     res.json({
       status: 'ok',
       service: 'next-gen-online-food-api',
-      milestone: '1',
+      milestone: '1-6',
       environment: process.env.NODE_ENV || 'development',
       database: 'sqlite',
+      dataBackend: 'sqlite',
+      notificationBackend: 'mock',
+      awsLive: false,
       runtime: 'node-sqlite-preview (mirrors backend/ Flask API)',
     });
   });
@@ -1464,8 +1689,9 @@ async function startServer() {
       insertItem.run(orderId, line.id, line.name, line.price, line.qty, line.lineTotal);
     }
 
-    const saved = getOrderWithJoins(orderId)!;
-    res.status(201).json({ order: mapOrder(saved) });
+    const savedOrder = mapOrder(getOrderWithJoins(orderId)!);
+    recordLifecycleNotifications('PLACED', savedOrder);
+    res.status(201).json({ order: savedOrder });
   });
 
   app.get('/api/orders/:id', requireAuth(), (req: AuthedRequest, res: Response) => {
@@ -1495,6 +1721,100 @@ async function startServer() {
       return;
     }
     res.json({ order });
+  });
+
+  app.post('/api/orders/:id/cancel', requireAuth(['CUSTOMER']), (req: AuthedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    const row = getOrderWithJoins(orderId);
+    if (!row) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const order = mapOrder(row);
+    if (order.customerId !== req.authUser!.id) {
+      res.status(403).json({ error: 'You can only cancel your own orders' });
+      return;
+    }
+    if (order.delivery || !['PLACED', 'ACCEPTED'].includes(order.status)) {
+      res.status(400).json({ error: `Orders in status ${order.status} cannot be cancelled` });
+      return;
+    }
+    db.prepare(`UPDATE orders SET status = 'CANCELLED', updated_at = ? WHERE id = ?`).run(
+      new Date().toISOString(),
+      orderId
+    );
+    const updatedOrder = mapOrder(getOrderWithJoins(orderId)!);
+    recordLifecycleNotifications('CANCELLED', updatedOrder);
+    res.json({ order: updatedOrder });
+  });
+
+  app.get('/api/orders/:id/notifications', requireAuth(), (req: AuthedRequest, res: Response) => {
+    const orderId = Number(req.params.id);
+    const row = getOrderWithJoins(orderId);
+    if (!row) {
+      res.status(404).json({ error: 'Order not found' });
+      return;
+    }
+    const order = mapOrder(row);
+    const user = req.authUser!;
+    const allowed =
+      (user.role === 'CUSTOMER' && order.customerId === user.id) ||
+      (user.role === 'RESTAURANT' &&
+        Boolean(
+          db
+            .prepare('SELECT id FROM restaurants WHERE id = ? AND owner_id = ?')
+            .get(order.restaurantId, user.id)
+        )) ||
+      (user.role === 'DELIVERY_PARTNER' &&
+        ((order.delivery && order.delivery.partnerId === user.id) ||
+          (order.status === 'READY_FOR_PICKUP' && !order.delivery)));
+
+    if (!allowed) {
+      res.status(403).json({ error: 'You do not have permission to view notifications for this order' });
+      return;
+    }
+    const notes = db
+      .prepare('SELECT * FROM notifications WHERE order_id = ? ORDER BY created_at DESC, id DESC')
+      .all(orderId) as SqlRow[];
+    res.json({
+      notifications: notes.map(mapNotification),
+      mode: 'mock',
+      simulated: true,
+    });
+  });
+
+  app.get('/api/notifications', requireAuth(), (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    let notes: SqlRow[] = [];
+    if (user.role === 'CUSTOMER') {
+      notes = db
+        .prepare(
+          `SELECT * FROM notifications WHERE recipient_role = 'CUSTOMER' AND recipient_id = ? ORDER BY created_at DESC, id DESC LIMIT 50`
+        )
+        .all(user.id) as SqlRow[];
+    } else if (user.role === 'RESTAURANT') {
+      const rest = db
+        .prepare('SELECT id FROM restaurants WHERE owner_id = ?')
+        .get(user.id) as { id: number } | undefined;
+      if (rest) {
+        notes = db
+          .prepare(
+            `SELECT * FROM notifications WHERE recipient_role = 'RESTAURANT' AND recipient_id = ? ORDER BY created_at DESC, id DESC LIMIT 50`
+          )
+          .all(rest.id) as SqlRow[];
+      }
+    } else if (user.role === 'DELIVERY_PARTNER') {
+      notes = db
+        .prepare(
+          `SELECT * FROM notifications WHERE recipient_role = 'DELIVERY_PARTNER' AND (recipient_id = ? OR recipient_id IS NULL) ORDER BY created_at DESC, id DESC LIMIT 50`
+        )
+        .all(user.id) as SqlRow[];
+    }
+    res.json({
+      notifications: notes.map(mapNotification),
+      mode: 'mock',
+      simulated: true,
+    });
   });
 
   // --- /api/restaurant ---
@@ -1540,7 +1860,7 @@ async function startServer() {
       rejectedOrders: orders.filter((o) => o.status === 'REJECTED').length,
       totalRevenue: Number(
         orders
-          .filter((o) => o.status !== 'REJECTED')
+          .filter((o) => !['REJECTED', 'CANCELLED'].includes(o.status))
           .reduce((sum, o) => sum + o.subtotal, 0)
           .toFixed(2)
       ),
@@ -1819,7 +2139,9 @@ async function startServer() {
       new Date().toISOString(),
       orderId
     );
-    res.json({ order: mapOrder(getOrderWithJoins(orderId)!) });
+    const updatedOrder = mapOrder(getOrderWithJoins(orderId)!);
+    recordLifecycleNotifications(target, updatedOrder);
+    res.json({ order: updatedOrder });
   });
 
   // --- /api/delivery ---
@@ -1915,7 +2237,9 @@ async function startServer() {
          FROM deliveries d LEFT JOIN users u ON u.id = d.partner_id WHERE d.id = ?`
       )
       .get(Number(result.lastInsertRowid)) as SqlRow;
-    res.status(201).json({ delivery: mapDelivery(delRow), order: mapOrder(getOrderWithJoins(orderId)!) });
+    const updatedOrder = mapOrder(getOrderWithJoins(orderId)!);
+    recordLifecycleNotifications('ASSIGNED', updatedOrder);
+    res.status(201).json({ delivery: mapDelivery(delRow), order: updatedOrder });
   });
 
   app.patch('/api/delivery/assignments/:deliveryId/pickup', requireAuth(['DELIVERY_PARTNER']), (req: AuthedRequest, res: Response) => {
@@ -1943,7 +2267,9 @@ async function startServer() {
          FROM deliveries d LEFT JOIN users u ON u.id = d.partner_id WHERE d.id = ?`
       )
       .get(delId) as SqlRow;
-    res.json({ delivery: mapDelivery(updatedDel), order: mapOrder(getOrderWithJoins(Number(delRow.order_id))!) });
+    const updatedOrder = mapOrder(getOrderWithJoins(Number(delRow.order_id))!);
+    recordLifecycleNotifications('PICKED_UP', updatedOrder);
+    res.json({ delivery: mapDelivery(updatedDel), order: updatedOrder });
   });
 
   app.patch('/api/delivery/assignments/:deliveryId/deliver', requireAuth(['DELIVERY_PARTNER']), (req: AuthedRequest, res: Response) => {
@@ -1971,7 +2297,9 @@ async function startServer() {
          FROM deliveries d LEFT JOIN users u ON u.id = d.partner_id WHERE d.id = ?`
       )
       .get(delId) as SqlRow;
-    res.json({ delivery: mapDelivery(updatedDel), order: mapOrder(getOrderWithJoins(Number(delRow.order_id))!) });
+    const updatedOrder = mapOrder(getOrderWithJoins(Number(delRow.order_id))!);
+    recordLifecycleNotifications('DELIVERED', updatedOrder);
+    res.json({ delivery: mapDelivery(updatedDel), order: updatedOrder });
   });
 
   app.use('/api', (_req: Request, res: Response) => {

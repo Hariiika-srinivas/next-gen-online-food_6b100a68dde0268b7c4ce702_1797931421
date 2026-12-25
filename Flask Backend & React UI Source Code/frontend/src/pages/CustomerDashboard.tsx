@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Clock, Search, Star } from 'lucide-react';
 import { apiClient, extractErrorMessage } from '../api/client';
+import {
+  fetchMenuItemsCached,
+  fetchRestaurantDetailCached,
+  fetchRestaurantsCached,
+  getCachedMenuItems,
+  getCachedRestaurantDetail,
+  getCachedRestaurants,
+  isMenuItemsCacheFresh,
+  isRestaurantsCacheFresh,
+} from '../api/catalogCache';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useToast } from '../context/ToastContext';
@@ -68,32 +78,55 @@ export function CustomerDashboard() {
   const { addItem } = useCart();
   const { showToast } = useToast();
 
-  const initialCategory = searchParams.get('category') || 'All';
-  const initialRegion = searchParams.get('region') || 'All Regions';
-  const initialOrigin = (searchParams.get('cuisineOrigin') || 'ALL').toUpperCase();
-  const initialDiet = searchParams.get('diet') || 'all';
-  const initialView: BrowseMode =
-    searchParams.get('view') === 'dishes' ||
-    initialDiet !== 'all' ||
-    (initialCategory !== 'All' && initialCategory.length > 0)
+  const urlSearch = searchParams.get('search') || '';
+  const urlCategory = searchParams.get('category') || 'All';
+  const urlRegion = searchParams.get('region') || 'All Regions';
+  const urlOrigin = (searchParams.get('cuisineOrigin') || 'ALL').toUpperCase();
+  const urlDiet = searchParams.get('diet') || 'all';
+  const urlViewParam = searchParams.get('view');
+  const urlRestaurantParam = searchParams.get('restaurant');
+  const urlRestaurantId =
+    urlRestaurantParam && Number(urlRestaurantParam) > 0 ? Number(urlRestaurantParam) : null;
+  const derivedView: BrowseMode =
+    urlViewParam === 'dishes' || urlDiet !== 'all' || (urlCategory !== 'All' && urlCategory.length > 0)
       ? 'dishes'
       : 'restaurants';
+  const searchParamsKey = searchParams.toString();
 
   const [tab, setTab] = useState<CustomerTab>('browse');
-  const [browseMode, setBrowseMode] = useState<BrowseMode>(initialView);
-  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
-  const [dishes, setDishes] = useState<MenuItem[]>([]);
-  const [selectedRestaurant, setSelectedRestaurant] = useState<Restaurant | null>(null);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-
-  const [search, setSearch] = useState(searchParams.get('search') || '');
-  const [cuisineOrigin, setCuisineOrigin] = useState(initialOrigin);
-  const [region, setRegion] = useState(initialRegion);
-  const [category, setCategory] = useState(initialCategory);
-  const [diet, setDiet] = useState(initialDiet);
+  const [browseMode, setBrowseMode] = useState<BrowseMode>(derivedView);
+  const [search, setSearch] = useState(urlSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(urlSearch);
+  const [cuisineOrigin, setCuisineOrigin] = useState(urlOrigin);
+  const [region, setRegion] = useState(urlRegion);
+  const [category, setCategory] = useState(urlCategory);
+  const [diet, setDiet] = useState(urlDiet);
   const [maxPrice, setMaxPrice] = useState('');
   const [sort, setSort] = useState('popularity');
-  const [loading, setLoading] = useState(true);
+
+  const initialQueryParams = {
+    search: urlSearch.trim() || undefined,
+    cuisineOrigin: urlOrigin !== 'ALL' ? urlOrigin : undefined,
+    region: urlRegion !== 'All Regions' ? urlRegion : undefined,
+    category: urlCategory !== 'All' ? urlCategory : undefined,
+    diet: urlDiet !== 'all' ? urlDiet : undefined,
+    sort: 'popularity',
+  };
+  const [restaurants, setRestaurants] = useState<Restaurant[]>(
+    () => getCachedRestaurants(initialQueryParams) ?? []
+  );
+  const [dishes, setDishes] = useState<MenuItem[]>(
+    () => getCachedMenuItems(initialQueryParams) ?? []
+  );
+  const [selectedRestaurant, setSelectedRestaurant] = useState<Restaurant | null>(() =>
+    urlRestaurantId ? getCachedRestaurantDetail(urlRestaurantId) : null
+  );
+  const [loadingRestaurant, setLoadingRestaurant] = useState(false);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [loading, setLoading] = useState(
+    () => !(getCachedRestaurants(initialQueryParams) && getCachedMenuItems(initialQueryParams))
+  );
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
 
   const [profileName, setProfileName] = useState(user?.fullName || '');
@@ -101,46 +134,139 @@ export function CustomerDashboard() {
   const [profileAddress, setProfileAddress] = useState(user?.address || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
+  const catalogReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const lastSyncedSearchRef = useRef<string>(searchParamsKey);
+
   useEffect(() => {
     setProfileName(user?.fullName || '');
     setProfilePhone(user?.phone || '');
     setProfileAddress(user?.address || '');
   }, [user]);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    const params = {
-      search: search.trim() || undefined,
+  // Debounce search typing so keystrokes do not trigger duplicate API calls
+  useEffect(() => {
+    if (search === debouncedSearch) return;
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(timer);
+  }, [search, debouncedSearch]);
+
+  // Critical fix: sync URL query changes (e.g. clicking Street Food while on Indian Kitchens)
+  useEffect(() => {
+    if (lastSyncedSearchRef.current === searchParamsKey) return;
+    lastSyncedSearchRef.current = searchParamsKey;
+
+    setTab('browse');
+    setSearch(urlSearch);
+    setDebouncedSearch(urlSearch);
+    setCuisineOrigin(urlOrigin);
+    setRegion(urlRegion);
+    setCategory(urlCategory);
+    setDiet(urlDiet);
+    setMaxPrice('');
+    setSort('popularity');
+    setBrowseMode(derivedView);
+    setCatalogError(null);
+
+    if (!urlRestaurantId) {
+      detailReqIdRef.current += 1;
+      setSelectedRestaurant(null);
+      setLoadingRestaurant(false);
+    }
+  }, [
+    searchParamsKey,
+    urlSearch,
+    urlOrigin,
+    urlRegion,
+    urlCategory,
+    urlDiet,
+    derivedView,
+    urlRestaurantId,
+  ]);
+
+  const queryParams = useMemo(
+    () => ({
+      search: debouncedSearch.trim() || undefined,
       cuisineOrigin: cuisineOrigin !== 'ALL' ? cuisineOrigin : undefined,
       region: region !== 'All Regions' ? region : undefined,
       category: category !== 'All' ? category : undefined,
       diet: diet !== 'all' ? diet : undefined,
       maxPrice: maxPrice ? Number(maxPrice) : undefined,
       sort,
-    };
-    try {
-      const [restRes, dishRes] = await Promise.all([
-        apiClient.get<{ restaurants: Restaurant[] }>('/customer/restaurants', { params }),
-        apiClient.get<{ items: MenuItem[] }>('/customer/menu-items', { params }),
-      ]);
-      setRestaurants(restRes.data.restaurants);
-      setDishes(dishRes.data.items);
-    } catch (err) {
-      showToast(extractErrorMessage(err, 'Unable to load menu catalog'), 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, cuisineOrigin, region, category, diet, maxPrice, sort, showToast]);
+    }),
+    [debouncedSearch, cuisineOrigin, region, category, diet, maxPrice, sort]
+  );
+
+  const loadCatalog = useCallback(
+    async (force = false) => {
+      const reqId = ++catalogReqIdRef.current;
+      const cachedRests = getCachedRestaurants(queryParams);
+      const cachedItems = getCachedMenuItems(queryParams);
+      const hasBothCached = Boolean(cachedRests && cachedItems);
+
+      // Show cached data immediately on repeat/prefetched navigation (0 ms)
+      if (hasBothCached && !force) {
+        setRestaurants(cachedRests!);
+        setDishes(cachedItems!);
+        setCatalogError(null);
+        setLoading(false);
+        if (isRestaurantsCacheFresh(queryParams) && isMenuItemsCacheFresh(queryParams)) {
+          return;
+        }
+      } else {
+        setCatalogError(null);
+        setLoading(true);
+      }
+
+      try {
+        const [nextRests, nextItems] = await Promise.all([
+          fetchRestaurantsCached(queryParams, { force }),
+          fetchMenuItemsCached(queryParams, { force }),
+        ]);
+        // Guard against stale responses overwriting newly selected categories
+        if (reqId !== catalogReqIdRef.current) return;
+        setRestaurants(nextRests);
+        setDishes(nextItems);
+        setCatalogError(null);
+      } catch (err) {
+        if (reqId !== catalogReqIdRef.current) return;
+        const message = extractErrorMessage(err, 'Unable to load menu catalog');
+        if (!hasBothCached) {
+          setRestaurants([]);
+          setDishes([]);
+          setCatalogError(message);
+        }
+        showToast(message, 'error');
+      } finally {
+        if (reqId === catalogReqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [queryParams, showToast]
+  );
 
   const loadRestaurantDetail = useCallback(
     async (id: number) => {
+      const reqId = ++detailReqIdRef.current;
+      const cached = getCachedRestaurantDetail(id);
+      if (cached) {
+        setSelectedRestaurant(cached);
+        setLoadingRestaurant(false);
+      } else {
+        setLoadingRestaurant(true);
+      }
       try {
-        const { data } = await apiClient.get<{ restaurant: Restaurant }>(
-          `/customer/restaurants/${id}`
-        );
-        setSelectedRestaurant(data.restaurant);
+        const detail = await fetchRestaurantDetailCached(id);
+        if (reqId !== detailReqIdRef.current) return;
+        setSelectedRestaurant(detail);
       } catch (err) {
+        if (reqId !== detailReqIdRef.current) return;
         showToast(extractErrorMessage(err, 'Unable to load restaurant menu'), 'error');
+      } finally {
+        if (reqId === detailReqIdRef.current) {
+          setLoadingRestaurant(false);
+        }
       }
     },
     [showToast]
@@ -157,15 +283,16 @@ export function CustomerDashboard() {
   }, [isAuthenticated, user?.role, showToast]);
 
   useEffect(() => {
+    if (tab !== 'browse' || urlRestaurantId) return;
     void loadCatalog();
-  }, [loadCatalog]);
+  }, [tab, urlRestaurantId, loadCatalog]);
 
   useEffect(() => {
-    const restIdParam = searchParams.get('restaurant');
-    if (restIdParam && Number(restIdParam) > 0) {
-      void loadRestaurantDetail(Number(restIdParam));
+    if (urlRestaurantId) {
+      setTab('browse');
+      void loadRestaurantDetail(urlRestaurantId);
     }
-  }, [searchParams, loadRestaurantDetail]);
+  }, [urlRestaurantId, loadRestaurantDetail]);
 
   useEffect(() => {
     if (tab === 'orders') {
@@ -188,12 +315,16 @@ export function CustomerDashboard() {
 
   function resetFilters() {
     setSearch('');
+    setDebouncedSearch('');
     setCuisineOrigin('ALL');
     setRegion('All Regions');
     setCategory('All');
     setDiet('all');
     setMaxPrice('');
     setSort('popularity');
+    setBrowseMode('restaurants');
+    setCatalogError(null);
+    lastSyncedSearchRef.current = '';
     setSearchParams({});
   }
 
@@ -222,11 +353,21 @@ export function CustomerDashboard() {
         <div className="mb-8 flex flex-col gap-4 border-b border-stone-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="font-display text-3xl font-bold tracking-tight text-[#1C1917]">
-              {selectedRestaurant ? selectedRestaurant.name : 'Order Regional & Global Food'}
+              {selectedRestaurant
+                ? selectedRestaurant.name
+                : category === 'Street Food'
+                ? 'Indian Street Food & Snacks'
+                : cuisineOrigin === 'INDIAN'
+                ? 'Indian Kitchens'
+                : 'Order Regional & Global Food'}
             </h1>
             <p className="mt-1 text-sm text-stone-600">
               {selectedRestaurant
                 ? `${selectedRestaurant.region} · ${selectedRestaurant.countryOrState} · ${selectedRestaurant.address}`
+                : category === 'Street Food'
+                ? 'Chaat, rolls, vada pav, pav bhaji, bajji, and evening favourites, priced in INR (₹).'
+                : cuisineOrigin === 'INDIAN'
+                ? 'North, South, East, and West Indian kitchens serving freshly prepared classics in INR (₹).'
                 : 'Discover regional Indian classics and curated international kitchens, priced in INR (₹).'}
             </p>
           </div>
@@ -263,8 +404,15 @@ export function CustomerDashboard() {
             <button
               type="button"
               onClick={() => {
+                detailReqIdRef.current += 1;
                 setSelectedRestaurant(null);
-                setSearchParams({});
+                setLoadingRestaurant(false);
+                if (searchParams.get('restaurant')) {
+                  const next = new URLSearchParams(searchParams);
+                  next.delete('restaurant');
+                  lastSyncedSearchRef.current = next.toString();
+                  setSearchParams(next);
+                }
               }}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-600 hover:text-[#1C1917]"
             >
@@ -464,7 +612,25 @@ export function CustomerDashboard() {
               )}
             </div>
 
-            {loading ? (
+            {loadingRestaurant ? (
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="h-72 animate-pulse rounded-xl bg-stone-200/70" />
+                ))}
+              </div>
+            ) : catalogError ? (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-6 py-12 text-center">
+                <p className="text-base font-medium text-red-900">Unable to load menu</p>
+                <p className="mt-1 text-sm text-red-700">{catalogError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadCatalog(true)}
+                  className="mt-4 rounded-lg bg-[#C2410C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#9A3412]"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : loading ? (
               <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
                 {[1, 2, 3, 4, 5, 6].map((n) => (
                   <div key={n} className="h-72 animate-pulse rounded-xl bg-stone-200/70" />

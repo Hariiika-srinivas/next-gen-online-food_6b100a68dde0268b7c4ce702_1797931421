@@ -50,6 +50,12 @@ class TestingConfig(BaseConfig):
     JWT_SECRET_KEY = "test-jwt-secret-key-not-for-production"
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
     CORS_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    DATA_BACKEND = "sqlite"
+    NOTIFICATION_BACKEND = "mock"
+    AWS_REGION = "ap-south-1"
+    DYNAMODB_TABLE_PREFIX = "nextgen_food_"
+    DYNAMODB_ENDPOINT_URL = None
+    SNS_ORDER_TOPIC_ARN = ""
 
 
 class ProductionConfig(BaseConfig):
@@ -103,4 +109,16 @@ def apply_runtime_env(app) -> bool:
         app.config["SEED_DEMO_DATA"] = _parse_bool(os.getenv("SEED_DEMO_DATA"), default=False)
 
     app.config["DEMO_USER_PASSWORD"] = _env_non_empty("DEMO_USER_PASSWORD") or "DemoPass@2026"
+    if not is_testing:
+        app.config["DATA_BACKEND"] = (_env_non_empty("DATA_BACKEND") or "sqlite").lower()
+        app.config["NOTIFICATION_BACKEND"] = (_env_non_empty("NOTIFICATION_BACKEND") or "mock").lower()
+        app.config["AWS_REGION"] = _env_non_empty("AWS_REGION") or "ap-south-1"
+        app.config["DYNAMODB_TABLE_PREFIX"] = _env_non_empty("DYNAMODB_TABLE_PREFIX") or "nextgen_food_"
+        raw_ddb_endpoint = _env_non_empty("DYNAMODB_ENDPOINT_URL")
+        app.config["DYNAMODB_ENDPOINT_URL"] = (
+            None
+            if not raw_ddb_endpoint or raw_ddb_endpoint.lower() in {"none", "null"}
+            else raw_ddb_endpoint
+        )
+        app.config["SNS_ORDER_TOPIC_ARN"] = _env_non_empty("SNS_ORDER_TOPIC_ARN") or ""
     return used_ephemeral_jwt
