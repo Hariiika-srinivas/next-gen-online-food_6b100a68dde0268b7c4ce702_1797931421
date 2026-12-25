@@ -609,7 +609,7 @@ export function LandingPage() {
                 Three dedicated workspaces, one connected order flow
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-stone-600">
-                Every action persists to SQLite and is protected on the server with JWT authentication and role-based access control.
+                Every action persists to Amazon DynamoDB and is protected on the server with JWT authentication and role-based access control.
               </p>
             </div>
 

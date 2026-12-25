@@ -254,6 +254,9 @@ export function CustomerDashboard() {
         setSelectedRestaurant(cached);
         setLoadingRestaurant(false);
       } else {
+        setSelectedRestaurant((prev) =>
+          prev && String(prev.id) === String(id) ? prev : null
+        );
         setLoadingRestaurant(true);
       }
       try {
@@ -464,17 +467,26 @@ export function CustomerDashboard() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {(selectedRestaurant.menuItems || []).map((dish) => (
-                <FoodCard
-                  key={dish.id}
-                  item={dish}
-                  showRestaurant={false}
-                  disabled={!selectedRestaurant.isOpen}
-                  onAdd={(d) => handleAdd(d, selectedRestaurant.name)}
-                />
-              ))}
-            </div>
+            {(selectedRestaurant.menuItems || []).length === 0 ? (
+              <div className="rounded-xl border border-stone-200 bg-white px-6 py-14 text-center">
+                <p className="text-base font-medium text-[#1C1917]">No menu items available yet</p>
+                <p className="mt-1 text-sm text-stone-500">
+                  This kitchen has not published dishes to its menu yet.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {(selectedRestaurant.menuItems || []).map((dish) => (
+                  <FoodCard
+                    key={dish.id}
+                    item={dish}
+                    showRestaurant={false}
+                    disabled={!selectedRestaurant.isOpen}
+                    onAdd={(d) => handleAdd(d, selectedRestaurant.name)}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         ) : tab === 'browse' ? (
           <div className="space-y-6">

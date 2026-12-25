@@ -82,7 +82,7 @@ export function OrderDetailPage() {
   const canCancel =
     Boolean(order) &&
     user?.role === 'CUSTOMER' &&
-    order!.customerId === user.id &&
+    String(order!.customerId) === String(user.id) &&
     !order!.delivery &&
     (order!.status === 'PLACED' || order!.status === 'ACCEPTED');
 

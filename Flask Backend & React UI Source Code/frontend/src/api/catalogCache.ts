@@ -151,6 +151,9 @@ export async function fetchRestaurantsCached(
   const promise = apiClient
     .get<{ restaurants: Restaurant[] }>('/customer/restaurants', { params: requestParams })
     .then(({ data }) => {
+      if (!data || !Array.isArray(data.restaurants)) {
+        throw new Error('Unexpected catalog response from /api/customer/restaurants.');
+      }
       const entry: CacheEntry<Restaurant[]> = { data: data.restaurants, fetchedAt: Date.now() };
       restaurantsCache.set(key, entry);
       if (Object.keys(requestParams).length === 1 && requestParams.sort === 'popularity') {
@@ -183,6 +186,9 @@ export async function fetchMenuItemsCached(
   const promise = apiClient
     .get<{ items: MenuItem[] }>('/customer/menu-items', { params: requestParams })
     .then(({ data }) => {
+      if (!data || !Array.isArray(data.items)) {
+        throw new Error('Unexpected menu response from /api/customer/menu-items.');
+      }
       const entry: CacheEntry<MenuItem[]> = { data: data.items, fetchedAt: Date.now() };
       menuItemsCache.set(key, entry);
       if (Object.keys(requestParams).length === 1 && requestParams.sort === 'popularity') {
@@ -214,6 +220,9 @@ export async function fetchRestaurantDetailCached(
   const promise = apiClient
     .get<{ restaurant: Restaurant }>(`/customer/restaurants/${encodeURIComponent(key)}`)
     .then(({ data }) => {
+      if (!data || typeof data.restaurant !== 'object' || !data.restaurant) {
+        throw new Error('Unexpected restaurant response from /api/customer/restaurants.');
+      }
       restaurantDetailCache.set(key, { data: data.restaurant, fetchedAt: Date.now() });
       return data.restaurant;
     })

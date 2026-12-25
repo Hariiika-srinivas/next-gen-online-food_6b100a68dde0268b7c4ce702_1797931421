@@ -9,11 +9,22 @@ interface ProtectedRouteProps {
 }
 
 export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) {
-  const { isAuthenticated, user, homePathForRole } = useAuth();
+  const { isAuthenticated, isInitializing, user, homePathForRole } = useAuth();
   const location = useLocation();
 
+  if (isInitializing) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF8F4] px-6">
+        <div className="text-center">
+          <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-stone-300 border-t-[#C2410C]" />
+          <p className="mt-3 text-sm text-stone-600">Restoring session...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!isAuthenticated || !user) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />;
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {

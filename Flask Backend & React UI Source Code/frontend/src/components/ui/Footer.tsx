@@ -7,7 +7,7 @@ export function Footer() {
         <div>
           <p className="font-display text-lg font-bold text-[#1C1917]">SpiceRoute</p>
           <p className="mt-1 text-xs text-stone-500">
-            Regional Indian &amp; global food delivery platform · Milestone 1 (Flask + SQLite + React)
+            Regional Indian &amp; global food delivery platform · Flask + Amazon DynamoDB + React
           </p>
         </div>
 
