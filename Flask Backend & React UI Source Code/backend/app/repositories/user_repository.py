@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from app.models import RevokedToken, User
 from app.repositories.base import BaseRepository
 

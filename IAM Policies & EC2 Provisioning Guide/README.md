@@ -76,7 +76,7 @@ Because your account is on the **AWS Free Plan with promotional credits**, verif
 ---
 
 ## 5. EC2 Instance & Security Group Specification
-- **AMI:** Ubuntu Server 24.04 LTS (64-bit x86)
+- **AMI:** Amazon Linux 2023 (64-bit x86, `t3.micro`, 1 GB RAM)
 - **Region:** `ap-south-1`
 - **Security Group:** Follow `security-group-rules.json`:
   - `22/tcp` SSH — restricted strictly to `<YOUR_PUBLIC_IP>/32`

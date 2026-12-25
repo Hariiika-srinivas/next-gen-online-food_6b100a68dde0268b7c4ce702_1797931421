@@ -1,19 +1,25 @@
 [Unit]
 Description=Next-Gen Online Food Delivery Flask API (Gunicorn)
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=ubuntu
-Group=www-data
+User=ec2-user
+Group=nginx
 WorkingDirectory=/opt/nextgen-food/Flask Backend & React UI Source Code/backend
 EnvironmentFile=/opt/nextgen-food/Flask Backend & React UI Source Code/backend/.env
+Environment=PATH=/opt/nextgen-food/venv/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/nextgen-food/venv/bin/gunicorn -c "/opt/nextgen-food/Deployed Production App on AWS EC2/gunicorn.conf.py" "run:app"
 ExecReload=/bin/kill -s HUP $MAINPID
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=30
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
 NoNewPrivileges=true
 PrivateTmp=true
 

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from app.models import MenuItem, Restaurant
 from app.repositories.base import BaseRepository
 
