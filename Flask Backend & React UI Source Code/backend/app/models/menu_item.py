@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.models.restaurant import _coerce_bool, _coerce_float, _coerce_int, _coerce_origin, _coerce_str
 from app.models.user import new_entity_id, utcnow_iso
 from app.utils.availability import evaluate_dish_availability, parse_availability_schedule
 
@@ -35,12 +38,12 @@ class MenuItem:
             "restaurant_id": str(self.restaurant_id),
             "food_item_id": str(self.id),
             "name": self.name,
-            "category": self.category or "Mains",
-            "cuisine": self.cuisine or "Indian",
-            "cuisine_origin": (self.cuisine_origin or "INDIAN").upper(),
-            "region": self.region or "North Indian",
-            "spice_level": self.spice_level or "Medium",
-            "portion_info": self.portion_info or "Serves 1",
+            "category": _coerce_str(self.category, "Mains"),
+            "cuisine": _coerce_str(self.cuisine, "Indian"),
+            "cuisine_origin": _coerce_origin(self.cuisine_origin, "INDIAN"),
+            "region": _coerce_str(self.region, "North Indian"),
+            "spice_level": _coerce_str(self.spice_level, "Medium"),
+            "portion_info": _coerce_str(self.portion_info, "Serves 1"),
             "tags": self.tags or "",
             "is_trending": bool(self.is_trending),
             "description": self.description or "",
@@ -63,29 +66,29 @@ class MenuItem:
             tags_str = ",".join(str(t).strip() for t in raw_tags if str(t).strip())
         else:
             tags_str = str(raw_tags or "")
-        raw_price = item.get("price") if item.get("price") is not None else item.get("price_inr", 0)
+        raw_price = item.get("price") if item.get("price") is not None else item.get("price_inr")
         return cls(
-            id=str(item.get("food_item_id") or item.get("id") or ""),
-            restaurant_id=str(item.get("restaurant_id") or ""),
-            name=str(item.get("name") or ""),
-            category=str(item.get("category") or "Mains"),
-            cuisine=str(item.get("cuisine") or "Indian"),
-            cuisine_origin=str(item.get("cuisine_origin") or "INDIAN").upper(),
-            region=str(item.get("region") or "North Indian"),
-            spice_level=str(item.get("spice_level") or "Medium"),
-            portion_info=str(item.get("portion_info") or "Serves 1"),
+            id=_coerce_str(item.get("food_item_id") or item.get("id")),
+            restaurant_id=_coerce_str(item.get("restaurant_id")),
+            name=_coerce_str(item.get("name")),
+            category=_coerce_str(item.get("category"), "Mains"),
+            cuisine=_coerce_str(item.get("cuisine"), "Indian"),
+            cuisine_origin=_coerce_origin(item.get("cuisine_origin"), "INDIAN"),
+            region=_coerce_str(item.get("region"), "North Indian"),
+            spice_level=_coerce_str(item.get("spice_level"), "Medium"),
+            portion_info=_coerce_str(item.get("portion_info"), "Serves 1"),
             tags=tags_str,
-            is_trending=bool(item.get("is_trending", False)),
+            is_trending=_coerce_bool(item.get("is_trending"), False),
             description=str(item.get("description") or ""),
             ingredients=str(item.get("ingredients") or ""),
-            price=float(raw_price),
-            image_url=str(item.get("image_url") or ""),
-            is_veg=bool(item.get("is_veg", False)),
-            is_available=bool(item.get("is_available", True)),
+            price=_coerce_float(raw_price, 0.0),
+            image_url=_coerce_str(item.get("image_url")),
+            is_veg=_coerce_bool(item.get("is_veg"), False),
+            is_available=_coerce_bool(item.get("is_available"), True),
             availability_schedule=str(item.get("availability_schedule") or ""),
-            prep_minutes=int(item.get("prep_minutes", 20)),
-            created_at=str(item.get("created_at") or ""),
-            updated_at=str(item.get("updated_at") or ""),
+            prep_minutes=_coerce_int(item.get("prep_minutes"), 20),
+            created_at=_coerce_str(item.get("created_at")),
+            updated_at=_coerce_str(item.get("updated_at")),
             restaurant=restaurant,
         )
 

@@ -34,7 +34,7 @@ class RestaurantRepository(BaseRepository):
 
         results: list[Restaurant] = []
         for restaurant in restaurants:
-            if reg and reg != "all":
+            if reg and reg not in {"all", "all regions"}:
                 rest_reg = restaurant.region.lower()
                 item_reg_hit = any(i.region.lower() == reg for i in restaurant.menu_items)
                 if rest_reg != reg and not item_reg_hit:
@@ -186,7 +186,7 @@ class RestaurantRepository(BaseRepository):
                 continue
             if origin in {"INDIAN", "INTERNATIONAL"} and item.cuisine_origin != origin:
                 continue
-            if reg and reg != "all" and item.region.lower() != reg:
+            if reg and reg not in {"all", "all regions"} and item.region.lower() != reg:
                 continue
             if cat and cat != "all":
                 if cat not in item.category.lower() and cat not in (item.tags or "").lower():

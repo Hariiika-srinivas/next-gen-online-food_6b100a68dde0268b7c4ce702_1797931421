@@ -6,6 +6,50 @@ from typing import Any
 from app.models.user import new_entity_id, utcnow_iso
 
 
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"false", "0", "no", "off", ""}:
+            return False
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+    return bool(value)
+
+
+def _coerce_float(value: Any, default: float) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_origin(value: Any, default: str = "INDIAN") -> str:
+    cleaned = str(value).strip().upper() if value is not None else ""
+    return cleaned if cleaned in {"INDIAN", "INTERNATIONAL"} else default
+
+
+def _coerce_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    cleaned = str(value).strip()
+    return cleaned if cleaned else default
+
+
 @dataclass
 class Restaurant:
     id: str = field(default_factory=lambda: new_entity_id("rst"))
@@ -35,10 +79,10 @@ class Restaurant:
             "restaurant_id": str(self.id),
             "owner_id": str(self.owner_id),
             "name": self.name,
-            "cuisine": self.cuisine,
-            "cuisine_origin": (self.cuisine_origin or "INDIAN").upper(),
-            "region": self.region or "North Indian",
-            "country_or_state": self.country_or_state or "India",
+            "cuisine": _coerce_str(self.cuisine, "Multi-Cuisine"),
+            "cuisine_origin": _coerce_origin(self.cuisine_origin, "INDIAN"),
+            "region": _coerce_str(self.region, "North Indian"),
+            "country_or_state": _coerce_str(self.country_or_state, "India"),
             "description": self.description or "",
             "address": self.address,
             "phone": self.phone or "",
@@ -46,10 +90,10 @@ class Restaurant:
             "rating": float(self.rating),
             "delivery_time_mins": int(self.delivery_time_mins),
             "is_open": bool(self.is_open),
-            "timezone": self.timezone or "Asia/Kolkata",
-            "open_time": self.open_time or "07:00",
-            "close_time": self.close_time or "23:00",
-            "operating_days": self.operating_days or "mon,tue,wed,thu,fri,sat,sun",
+            "timezone": _coerce_str(self.timezone, "Asia/Kolkata"),
+            "open_time": _coerce_str(self.open_time, "07:00"),
+            "close_time": _coerce_str(self.close_time, "23:00"),
+            "operating_days": _coerce_str(self.operating_days, "mon,tue,wed,thu,fri,sat,sun"),
             "created_at": self.created_at or utcnow_iso(),
             "updated_at": utcnow_iso(),
         }
@@ -60,28 +104,28 @@ class Restaurant:
         if isinstance(raw_days, list):
             days_str = ",".join(str(d).strip() for d in raw_days if str(d).strip())
         else:
-            days_str = str(raw_days or "mon,tue,wed,thu,fri,sat,sun")
+            days_str = _coerce_str(raw_days, "mon,tue,wed,thu,fri,sat,sun")
         return cls(
-            id=str(item.get("restaurant_id") or item.get("id") or ""),
-            owner_id=str(item.get("owner_id") or ""),
-            name=str(item.get("name") or ""),
-            cuisine=str(item.get("cuisine") or "Multi-Cuisine"),
-            cuisine_origin=str(item.get("cuisine_origin") or "INDIAN").upper(),
-            region=str(item.get("region") or "North Indian"),
-            country_or_state=str(item.get("country_or_state") or "India"),
+            id=_coerce_str(item.get("restaurant_id") or item.get("id")),
+            owner_id=_coerce_str(item.get("owner_id")),
+            name=_coerce_str(item.get("name")),
+            cuisine=_coerce_str(item.get("cuisine"), "Multi-Cuisine"),
+            cuisine_origin=_coerce_origin(item.get("cuisine_origin"), "INDIAN"),
+            region=_coerce_str(item.get("region"), "North Indian"),
+            country_or_state=_coerce_str(item.get("country_or_state"), "India"),
             description=str(item.get("description") or ""),
-            address=str(item.get("address") or ""),
-            phone=str(item.get("phone") or ""),
-            image_url=str(item.get("image_url") or ""),
-            rating=float(item.get("rating", 4.5)),
-            delivery_time_mins=int(item.get("delivery_time_mins", 30)),
-            is_open=bool(item.get("is_open", True)),
-            timezone=str(item.get("timezone") or "Asia/Kolkata"),
-            open_time=str(item.get("open_time") or "07:00"),
-            close_time=str(item.get("close_time") or "23:00"),
+            address=_coerce_str(item.get("address")),
+            phone=_coerce_str(item.get("phone")),
+            image_url=_coerce_str(item.get("image_url")),
+            rating=_coerce_float(item.get("rating"), 4.5),
+            delivery_time_mins=_coerce_int(item.get("delivery_time_mins"), 30),
+            is_open=_coerce_bool(item.get("is_open"), True),
+            timezone=_coerce_str(item.get("timezone"), "Asia/Kolkata"),
+            open_time=_coerce_str(item.get("open_time"), "07:00"),
+            close_time=_coerce_str(item.get("close_time"), "23:00"),
             operating_days=days_str,
-            created_at=str(item.get("created_at") or ""),
-            updated_at=str(item.get("updated_at") or ""),
+            created_at=_coerce_str(item.get("created_at")),
+            updated_at=_coerce_str(item.get("updated_at")),
             menu_items=list(menu_items or []),
         )
 

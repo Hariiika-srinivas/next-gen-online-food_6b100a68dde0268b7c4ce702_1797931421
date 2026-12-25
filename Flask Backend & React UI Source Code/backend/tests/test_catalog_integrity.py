@@ -74,3 +74,49 @@ def test_catalog_validation_endpoint(client):
     assert data["isClean"] is True
     assert data["missingImages"] == []
     assert data["duplicateImageReferences"] == []
+
+
+def test_customer_catalog_endpoints_and_filters(app, client):
+    with app.app_context():
+        seed_demo_data()
+
+    # Full restaurants list
+    rest_res = client.get("/api/customer/restaurants")
+    assert rest_res.status_code == 200
+    restaurants = rest_res.get_json()["restaurants"]
+    assert len(restaurants) == 15
+    assert all("id" in r and "name" in r and "cuisineOrigin" in r and "region" in r for r in restaurants)
+
+    # Full menu items list
+    menu_res = client.get("/api/customer/menu-items")
+    assert menu_res.status_code == 200
+    items = menu_res.get_json()["items"]
+    assert len(items) == 80
+    assert all("id" in i and "restaurantId" in i and "price" in i and "isAvailable" in i for i in items)
+
+    # Origin + region + 'All Regions' handling
+    all_reg_res = client.get("/api/customer/restaurants?region=All%20Regions")
+    assert all_reg_res.status_code == 200
+    assert len(all_reg_res.get_json()["restaurants"]) == 15
+
+    indian_res = client.get("/api/customer/restaurants?cuisineOrigin=INDIAN")
+    assert indian_res.status_code == 200
+    assert len(indian_res.get_json()["restaurants"]) == 10
+
+    street_res = client.get("/api/customer/menu-items?category=Street%20Food")
+    assert street_res.status_code == 200
+    assert len(street_res.get_json()["items"]) > 0
+
+    # Price sorting
+    asc_res = client.get("/api/customer/menu-items?sort=price_asc")
+    assert asc_res.status_code == 200
+    asc_prices = [i["price"] for i in asc_res.get_json()["items"]]
+    assert asc_prices == sorted(asc_prices)
+
+    # Restaurant detail with menu items attached
+    detail_res = client.get(f"/api/customer/restaurants/{restaurants[0]['id']}")
+    assert detail_res.status_code == 200
+    detail = detail_res.get_json()["restaurant"]
+    assert detail["id"] == restaurants[0]["id"]
+    assert isinstance(detail["menuItems"], list)
+    assert len(detail["menuItems"]) > 0

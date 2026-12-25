@@ -651,17 +651,40 @@ export function CustomerDashboard() {
             ) : browseMode === 'dishes' ? (
               dishes.length === 0 ? (
                 <div className="rounded-xl border border-stone-200 bg-white px-6 py-16 text-center">
-                  <p className="text-base font-medium text-[#1C1917]">No matching dishes</p>
-                  <p className="mt-1 text-sm text-stone-500">
-                    Try adjusting your cuisine, diet, or INR price filter.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={resetFilters}
-                    className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
-                  >
-                    Reset Filters
-                  </button>
+                  {search ||
+                  cuisineOrigin !== 'ALL' ||
+                  region !== 'All Regions' ||
+                  category !== 'All' ||
+                  diet !== 'all' ||
+                  maxPrice ? (
+                    <>
+                      <p className="text-base font-medium text-[#1C1917]">No matching dishes</p>
+                      <p className="mt-1 text-sm text-stone-500">
+                        Try adjusting your cuisine, diet, or INR price filter.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                      >
+                        Reset Filters
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-base font-medium text-[#1C1917]">No dishes available right now</p>
+                      <p className="mt-1 text-sm text-stone-500">
+                        The catalogue returned zero dishes from the database.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void loadCatalog(true)}
+                        className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                      >
+                        Retry
+                      </button>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
@@ -677,17 +700,40 @@ export function CustomerDashboard() {
               )
             ) : restaurants.length === 0 ? (
               <div className="rounded-xl border border-stone-200 bg-white px-6 py-16 text-center">
-                <p className="text-base font-medium text-[#1C1917]">No matching kitchens</p>
-                <p className="mt-1 text-sm text-stone-500">
-                  Try clearing your search or region filters.
-                </p>
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
-                >
-                  Reset Filters
-                </button>
+                {search ||
+                cuisineOrigin !== 'ALL' ||
+                region !== 'All Regions' ||
+                category !== 'All' ||
+                diet !== 'all' ||
+                maxPrice ? (
+                  <>
+                    <p className="text-base font-medium text-[#1C1917]">No matching kitchens</p>
+                    <p className="mt-1 text-sm text-stone-500">
+                      Try clearing your search or region filters.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      Reset Filters
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-base font-medium text-[#1C1917]">No kitchens available right now</p>
+                    <p className="mt-1 text-sm text-stone-500">
+                      The catalogue returned zero restaurants from the database.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void loadCatalog(true)}
+                      className="mt-4 rounded-lg border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      Retry
+                    </button>
+                  </>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-6 md:grid-cols-3">

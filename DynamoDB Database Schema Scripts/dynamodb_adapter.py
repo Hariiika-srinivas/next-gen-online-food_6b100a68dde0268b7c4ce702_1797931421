@@ -242,14 +242,42 @@ def _validate_user(item: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+def _normalize_origin(value: Any, default: str = "INDIAN") -> str:
+    cleaned = str(value).strip().upper() if value is not None else ""
+    if cleaned in {"INDIAN", "INTERNATIONAL"}:
+        return cleaned
+    return default
+
+
+def _normalize_non_empty(value: Any, default: str) -> str:
+    if value is None:
+        return default
+    cleaned = str(value).strip()
+    return cleaned if cleaned else default
+
+
+def _normalize_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"false", "0", "no", "off", ""}:
+            return False
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+    return bool(value)
+
+
 def _validate_restaurant(item: dict[str, Any]) -> dict[str, Any]:
     if not str(item.get("owner_id", "")).strip():
         raise ValidationError("owner_id is required")
     name = str(item.get("name", "")).strip()
     if not name:
         raise ValidationError("Restaurant name is required")
-    open_time = str(item.get("open_time", "07:00")).strip()
-    close_time = str(item.get("close_time", "23:00")).strip()
+    open_time = _normalize_non_empty(item.get("open_time"), "07:00")
+    close_time = _normalize_non_empty(item.get("close_time"), "23:00")
     if not TIME_RE.match(open_time) or not TIME_RE.match(close_time):
         raise ValidationError("open_time and close_time must use HH:MM 24-hour format")
     now = utc_now_iso()
@@ -258,10 +286,10 @@ def _validate_restaurant(item: dict[str, Any]) -> dict[str, Any]:
     record["name"] = name
     record["open_time"] = open_time
     record["close_time"] = close_time
-    record["cuisine_origin"] = str(item.get("cuisine_origin", "INDIAN")).upper()
-    record.setdefault("region", "North Indian")
-    record.setdefault("timezone", "Asia/Kolkata")
-    record.setdefault("is_open", True)
+    record["cuisine_origin"] = _normalize_origin(item.get("cuisine_origin"), "INDIAN")
+    record["region"] = _normalize_non_empty(item.get("region"), "North Indian")
+    record["timezone"] = _normalize_non_empty(item.get("timezone"), "Asia/Kolkata")
+    record["is_open"] = _normalize_bool(item.get("is_open"), True)
     record.setdefault("created_at", now)
     record["updated_at"] = now
     return record
@@ -273,7 +301,10 @@ def _validate_menu_item(item: dict[str, Any]) -> dict[str, Any]:
     name = str(item.get("name", "")).strip()
     if not name:
         raise ValidationError("Food item name is required")
-    price = float(item.get("price", 0))
+    raw_price = item.get("price") if item.get("price") is not None else item.get("price_inr")
+    if raw_price is None:
+        raise ValidationError("Price in INR must be greater than zero")
+    price = float(raw_price)
     if price <= 0:
         raise ValidationError("Price in INR must be greater than zero")
     now = utc_now_iso()
@@ -281,10 +312,10 @@ def _validate_menu_item(item: dict[str, Any]) -> dict[str, Any]:
     record.setdefault("food_item_id", new_id("mnu"))
     record["name"] = name
     record["price_inr"] = round(price, 2)
-    record["cuisine_origin"] = str(item.get("cuisine_origin", "INDIAN")).upper()
-    record.setdefault("category", "Mains")
-    record.setdefault("is_veg", True)
-    record.setdefault("is_available", True)
+    record["cuisine_origin"] = _normalize_origin(item.get("cuisine_origin"), "INDIAN")
+    record["category"] = _normalize_non_empty(item.get("category"), "Mains")
+    record["is_veg"] = _normalize_bool(item.get("is_veg"), True)
+    record["is_available"] = _normalize_bool(item.get("is_available"), True)
     record.setdefault("created_at", now)
     record["updated_at"] = now
     return record
@@ -809,18 +840,27 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
     def list_restaurants(
         self, cuisine_origin: str | None = None, region: str | None = None
     ) -> list[dict[str, Any]]:
-        if cuisine_origin and cuisine_origin.upper() in {"INDIAN", "INTERNATIONAL"}:
-            key_expr = self._key_eq("cuisine_origin", cuisine_origin.upper())
-            if region and region.lower() != "all":
-                key_expr = key_expr & self._key_eq("region", region)
-            return self._query_index(self._restaurants, "gsi_origin_region", key_expr)
-        indian = self._query_index(
-            self._restaurants, "gsi_origin_region", self._key_eq("cuisine_origin", "INDIAN")
-        )
-        intl = self._query_index(
-            self._restaurants, "gsi_origin_region", self._key_eq("cuisine_origin", "INTERNATIONAL")
-        )
-        return indian + intl
+        origin = (cuisine_origin or "").strip().upper()
+        reg = (region or "").strip().lower()
+        origins = [origin] if origin in {"INDIAN", "INTERNATIONAL"} else ["INDIAN", "INTERNATIONAL"]
+
+        seen: dict[str, dict[str, Any]] = {}
+        for current_origin in origins:
+            rows = self._query_index(
+                self._restaurants,
+                "gsi_origin_region",
+                self._key_eq("cuisine_origin", current_origin),
+            )
+            for row in rows:
+                rid = str(row.get("restaurant_id") or "")
+                if rid and rid not in seen:
+                    seen[rid] = row
+
+        results = list(seen.values())
+        if reg and reg not in {"all", "all regions"}:
+            results = [r for r in results if str(r.get("region") or "").strip().lower() == reg]
+        results.sort(key=lambda x: str(x.get("name") or "").lower())
+        return results
 
     def update_restaurant(self, restaurant_id: str, updates: dict[str, Any]) -> dict[str, Any]:
         existing = self.get_restaurant(restaurant_id)
@@ -855,10 +895,23 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
     def list_menu_by_origin(
         self, cuisine_origin: str, category: str | None = None
     ) -> list[dict[str, Any]]:
-        key_expr = self._key_eq("cuisine_origin", cuisine_origin.upper())
-        if category and category.lower() != "all":
-            key_expr = key_expr & self._key_eq("category", category)
-        return self._query_index(self._menus, "gsi_origin_category", key_expr)
+        origin = (cuisine_origin or "").strip().upper()
+        cat = (category or "").strip().lower()
+        rows = self._query_index(
+            self._menus,
+            "gsi_origin_category",
+            self._key_eq("cuisine_origin", origin),
+        )
+        seen: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            key = (str(row.get("restaurant_id") or ""), str(row.get("food_item_id") or ""))
+            if key[0] and key[1] and key not in seen:
+                seen[key] = row
+        results = list(seen.values())
+        if cat and cat != "all":
+            results = [r for r in results if cat in str(r.get("category") or "").lower()]
+        results.sort(key=lambda x: str(x.get("name") or "").lower())
+        return results
 
     def delete_menu_item(self, restaurant_id: str, food_item_id: str) -> bool:
         existing = self.get_menu_item(restaurant_id, food_item_id)
@@ -1049,9 +1102,15 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
 
     def list_all_menu_items(self) -> list[dict[str, Any]]:
         """Query both cuisine origins via gsi_origin_category (zero table Scan)."""
-        indian = self.list_menu_by_origin("INDIAN")
-        intl = self.list_menu_by_origin("INTERNATIONAL")
-        return indian + intl
+        seen: dict[tuple[str, str], dict[str, Any]] = {}
+        for origin in ("INDIAN", "INTERNATIONAL"):
+            for row in self.list_menu_by_origin(origin):
+                key = (str(row.get("restaurant_id") or ""), str(row.get("food_item_id") or ""))
+                if key[0] and key[1] and key not in seen:
+                    seen[key] = row
+        results = list(seen.values())
+        results.sort(key=lambda x: (str(x.get("restaurant_id") or ""), str(x.get("food_item_id") or "")))
+        return results
 
 
 class DynamoDBTableMissingError(DynamoDBError):

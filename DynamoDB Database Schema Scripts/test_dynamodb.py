@@ -240,6 +240,152 @@ class TestBoto3AdapterNoScan(unittest.TestCase):
         self.assertEqual(len(by_role), 1)
         self.assertNotIn("scan", res.tables["nextgen_food_notifications"].ops)
 
+    def test_boto3_list_restaurants_and_menus_paginated_case_insensitive_no_scan(self):
+        from decimal import Decimal
+        from dynamodb_adapter import Boto3DynamoDBStore
+
+        class _PaginatedTable(_FakeTable):
+            def __init__(self, name: str, pages_by_origin: dict[str, list[dict]]):
+                super().__init__(name)
+                self._pages_by_origin = pages_by_origin
+                self.query_calls: list[dict] = []
+
+            def query(self, **kwargs):
+                self.ops.append("query")
+                self.query_calls.append(dict(kwargs))
+                key_expr = kwargs.get("KeyConditionExpression")
+                origin = key_expr[1] if isinstance(key_expr, tuple) else None
+                pages = self._pages_by_origin.get(origin, [])
+                start_idx = int((kwargs.get("ExclusiveStartKey") or {}).get("page", 0))
+                if start_idx >= len(pages):
+                    return {"Items": []}
+                resp = {"Items": pages[start_idx]}
+                if start_idx + 1 < len(pages):
+                    resp["LastEvaluatedKey"] = {"page": start_idx + 1}
+                return resp
+
+        class _PaginatedResource:
+            def __init__(self):
+                self.tables = {
+                    "nextgen_food_restaurants": _PaginatedTable(
+                        "nextgen_food_restaurants",
+                        {
+                            "INDIAN": [
+                                [{"restaurant_id": "rst_1", "name": "Punjab Dhaba", "cuisine_origin": "INDIAN", "region": "North Indian", "rating": Decimal("4.8")}],
+                                [{"restaurant_id": "rst_2", "name": "Bangalore Darshini", "cuisine_origin": "INDIAN", "region": "South Indian", "rating": Decimal("4.9")}],
+                            ],
+                            "INTERNATIONAL": [
+                                [{"restaurant_id": "rst_3", "name": "Tokyo Bowl", "cuisine_origin": "INTERNATIONAL", "region": "Japanese", "rating": Decimal("4.6")}],
+                            ],
+                        },
+                    ),
+                    "nextgen_food_menus": _PaginatedTable(
+                        "nextgen_food_menus",
+                        {
+                            "INDIAN": [
+                                [{"restaurant_id": "rst_1", "food_item_id": "mnu_1", "name": "Dal Makhani", "cuisine_origin": "INDIAN", "category": "Curries", "price_inr": Decimal("249.50")}],
+                                [{"restaurant_id": "rst_2", "food_item_id": "mnu_2", "name": "Masala Dosa", "cuisine_origin": "INDIAN", "category": "Tiffin & Dosas", "price_inr": Decimal("120")}],
+                            ],
+                            "INTERNATIONAL": [
+                                [{"restaurant_id": "rst_3", "food_item_id": "mnu_3", "name": "Truffle Ramen", "cuisine_origin": "INTERNATIONAL", "category": "Noodles", "price_inr": Decimal("380")}],
+                            ],
+                        },
+                    ),
+                }
+
+            def Table(self, name: str):
+                if name not in self.tables:
+                    self.tables[name] = _FakeTable(name)
+                return self.tables[name]
+
+        res = _PaginatedResource()
+        store = Boto3DynamoDBStore(region_name="ap-south-1", table_prefix="nextgen_food_", resource=res)
+        store._key_eq = lambda attr, val: (attr, val)
+
+        # All restaurants across INDIAN + INTERNATIONAL and multiple pages
+        all_rests = store.list_restaurants()
+        self.assertEqual([r["restaurant_id"] for r in all_rests], ["rst_2", "rst_1", "rst_3"])
+        self.assertEqual(all_rests[1]["rating"], 4.8)
+        self.assertNotIn("scan", res.tables["nextgen_food_restaurants"].ops)
+        self.assertEqual(
+            {c["IndexName"] for c in res.tables["nextgen_food_restaurants"].query_calls},
+            {"gsi_origin_region"},
+        )
+
+        # Case-insensitive region filter and 'All Regions' passthrough
+        south = store.list_restaurants(cuisine_origin="INDIAN", region="south indian")
+        self.assertEqual([r["restaurant_id"] for r in south], ["rst_2"])
+        all_regions = store.list_restaurants(region="All Regions")
+        self.assertEqual(len(all_regions), 3)
+
+        # All menu items across both origins and multiple pages (zero Scan)
+        all_items = store.list_all_menu_items()
+        self.assertEqual([i["food_item_id"] for i in all_items], ["mnu_1", "mnu_2", "mnu_3"])
+        self.assertEqual(all_items[0]["price_inr"], 249.5)
+        self.assertEqual(all_items[1]["price_inr"], 120)
+        self.assertNotIn("scan", res.tables["nextgen_food_menus"].ops)
+        self.assertEqual(
+            {c["IndexName"] for c in res.tables["nextgen_food_menus"].query_calls},
+            {"gsi_origin_category"},
+        )
+
+        # Case-insensitive category substring filter
+        curries = store.list_menu_by_origin("indian", category="curries")
+        self.assertEqual([i["food_item_id"] for i in curries], ["mnu_1"])
+
+    def test_validation_normalizes_empty_and_none_gsi_keys_and_string_booleans(self):
+        rest = self.store_fixture().put_restaurant({
+            "owner_id": "usr_norm",
+            "name": "Norm Kitchen",
+            "cuisine_origin": None,
+            "region": "   ",
+            "is_open": "false",
+        })
+        self.assertEqual(rest["cuisine_origin"], "INDIAN")
+        self.assertEqual(rest["region"], "North Indian")
+        self.assertIs(rest["is_open"], False)
+
+        item = self.store_fixture().put_menu_item({
+            "restaurant_id": rest["restaurant_id"],
+            "name": "Norm Dish",
+            "cuisine_origin": "international",
+            "category": None,
+            "price_inr": 199,
+            "is_veg": "false",
+            "is_available": "true",
+        })
+        self.assertEqual(item["cuisine_origin"], "INTERNATIONAL")
+        self.assertEqual(item["category"], "Mains")
+        self.assertEqual(item["price_inr"], 199.0)
+        self.assertIs(item["is_veg"], False)
+        self.assertIs(item["is_available"], True)
+
+    def test_boto3_query_errors_propagate_instead_of_returning_empty(self):
+        from dynamodb_adapter import Boto3DynamoDBStore
+
+        class _ErrorTable(_FakeTable):
+            def query(self, **kwargs):
+                raise RuntimeError("AccessDeniedException: simulated IAM failure")
+
+        class _ErrorResource:
+            def Table(self, name: str):
+                return _ErrorTable(name)
+
+        store = Boto3DynamoDBStore(
+            region_name="ap-south-1",
+            table_prefix="nextgen_food_",
+            resource=_ErrorResource(),
+        )
+        store._key_eq = lambda attr, val: (attr, val)
+        with self.assertRaises(RuntimeError):
+            store.list_restaurants()
+        with self.assertRaises(RuntimeError):
+            store.list_all_menu_items()
+
+    @staticmethod
+    def store_fixture():
+        return DynamoDBLocalMockStore()
+
 
 class _FakeBoto3Module:
     def __init__(self):

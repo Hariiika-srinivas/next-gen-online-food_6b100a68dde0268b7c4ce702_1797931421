@@ -129,7 +129,7 @@ function deriveAndPrimeSubCaches(restaurants: Restaurant[], items: MenuItem[], f
 function maybePrimeFromFullCatalog() {
   const fullRest = restaurantsCache.get(buildCacheKey({ sort: 'popularity' }));
   const fullItems = menuItemsCache.get(buildCacheKey({ sort: 'popularity' }));
-  if (fullRest && fullItems) {
+  if (fullRest && fullItems && fullRest.data.length > 0 && fullItems.data.length > 0) {
     deriveAndPrimeSubCaches(fullRest.data, fullItems.data, Math.min(fullRest.fetchedAt, fullItems.fetchedAt));
   }
 }
@@ -154,10 +154,14 @@ export async function fetchRestaurantsCached(
       if (!data || !Array.isArray(data.restaurants)) {
         throw new Error('Unexpected catalog response from /api/customer/restaurants.');
       }
-      const entry: CacheEntry<Restaurant[]> = { data: data.restaurants, fetchedAt: Date.now() };
-      restaurantsCache.set(key, entry);
-      if (Object.keys(requestParams).length === 1 && requestParams.sort === 'popularity') {
-        maybePrimeFromFullCatalog();
+      if (data.restaurants.length > 0) {
+        const entry: CacheEntry<Restaurant[]> = { data: data.restaurants, fetchedAt: Date.now() };
+        restaurantsCache.set(key, entry);
+        if (Object.keys(requestParams).length === 1 && requestParams.sort === 'popularity') {
+          maybePrimeFromFullCatalog();
+        }
+      } else {
+        restaurantsCache.delete(key);
       }
       return data.restaurants;
     })
@@ -189,10 +193,14 @@ export async function fetchMenuItemsCached(
       if (!data || !Array.isArray(data.items)) {
         throw new Error('Unexpected menu response from /api/customer/menu-items.');
       }
-      const entry: CacheEntry<MenuItem[]> = { data: data.items, fetchedAt: Date.now() };
-      menuItemsCache.set(key, entry);
-      if (Object.keys(requestParams).length === 1 && requestParams.sort === 'popularity') {
-        maybePrimeFromFullCatalog();
+      if (data.items.length > 0) {
+        const entry: CacheEntry<MenuItem[]> = { data: data.items, fetchedAt: Date.now() };
+        menuItemsCache.set(key, entry);
+        if (Object.keys(requestParams).length === 1 && requestParams.sort === 'popularity') {
+          maybePrimeFromFullCatalog();
+        }
+      } else {
+        menuItemsCache.delete(key);
       }
       return data.items;
     })
