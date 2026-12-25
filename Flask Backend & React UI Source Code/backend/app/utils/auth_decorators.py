@@ -1,16 +1,18 @@
 from functools import wraps
 from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 
-from app.extensions import db
 from app.models import User, UserRole
+from app.repositories import UserRepository
 from app.utils.errors import ApiError
+
+_user_repo = UserRepository()
 
 
 def current_user() -> User:
     identity = get_jwt_identity()
     if identity is None:
         raise ApiError("Authentication required", 401)
-    user = db.session.get(User, int(identity))
+    user = _user_repo.get_by_id(str(identity))
     if not user:
         raise ApiError("User account not found", 401)
     return user

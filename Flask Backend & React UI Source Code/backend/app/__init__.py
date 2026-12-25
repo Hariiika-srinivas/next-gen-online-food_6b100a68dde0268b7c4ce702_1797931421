@@ -1,13 +1,12 @@
 import logging
 import os
-from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify
 from werkzeug.exceptions import HTTPException
 
 from app.config import BASE_DIR, CONFIG_MAP, apply_runtime_env
-from app.extensions import cors, db, jwt
+from app.extensions import cors, jwt
 from app.routes import (
     auth_bp,
     customer_bp,
@@ -16,11 +15,25 @@ from app.routes import (
     orders_bp,
     restaurant_bp,
 )
+from app.services.dynamodb_bridge import (
+    DuplicateRecordError,
+    DynamoDBError,
+    DynamoDBTableMissingError,
+    DynamoDBValidationError,
+    get_nosql_store,
+    init_store,
+    validate_dynamodb_startup,
+)
 from app.utils import ApiError
 
 
-def create_app(config_name: str | None = None) -> Flask:
-    """Flask application factory."""
+def create_app(
+    config_name: str | None = None,
+    *,
+    store_override=None,
+    run_startup_check: bool = True,
+) -> Flask:
+    """Flask application factory backed exclusively by Amazon DynamoDB in production."""
     load_dotenv(BASE_DIR / ".env", override=False)
 
     app = Flask(__name__)
@@ -35,10 +48,11 @@ def create_app(config_name: str | None = None) -> Flask:
         app.logger.warning(
             "JWT_SECRET_KEY is not set; using an ephemeral key. Tokens will invalidate on restart."
         )
-    _ensure_sqlite_dir(app.config["SQLALCHEMY_DATABASE_URI"])
+
+    # Initialize DynamoDB persistence store (no SQLite fallback)
+    init_store(app, store_override=store_override)
 
     # Initialize extensions
-    db.init_app(app)
     jwt.init_app(app)
     cors.init_app(
         app,
@@ -61,94 +75,71 @@ def create_app(config_name: str | None = None) -> Flask:
 
     @app.get("/api/health")
     def health_check():
-        from app.services.dynamodb_bridge import get_active_data_backend
+        from app.config import is_valid_sns_topic_arn
         from app.services.notification_service import get_notification_mode
 
-        configured_data = (app.config.get("DATA_BACKEND") or get_active_data_backend()).lower()
-        configured_notif = (app.config.get("NOTIFICATION_BACKEND") or "mock").lower()
-        topic_arn = (app.config.get("SNS_ORDER_TOPIC_ARN") or "").strip()
-        active_notif = (
-            "mock"
-            if app.config.get("TESTING")
-            else ("sns" if configured_notif == "sns" and topic_arn else get_notification_mode())
+        configured_data = str(app.config.get("DATA_BACKEND") or "dynamodb").lower()
+        configured_notif = str(app.config.get("NOTIFICATION_BACKEND") or "mock").lower()
+        topic_arn = str(app.config.get("SNS_ORDER_TOPIC_ARN") or "").strip()
+        topic_arn_valid = is_valid_sns_topic_arn(topic_arn)
+        active_notif = "mock" if app.config.get("TESTING") else get_notification_mode()
+
+        store = get_nosql_store()
+        ddb_health = store.health_check()
+        ddb_connected = bool(ddb_health.get("dynamodbConnected"))
+        ddb_live = bool(ddb_health.get("liveAws"))
+        is_healthy = (
+            ddb_connected if configured_data == "dynamodb" else ddb_health.get("status") in {"ok", "mock"}
         )
-        return jsonify({
-            "status": "ok",
+        if configured_data == "dynamodb" and app.config.get("ENV_NAME") == "production":
+            is_healthy = is_healthy and active_notif == "sns" and topic_arn_valid
+
+        payload = {
+            "status": "ok" if is_healthy else "degraded",
             "service": "next-gen-online-food-api",
             "framework": "flask",
             "milestone": "1-6",
             "environment": app.config.get("ENV_NAME", "development"),
-            "database": "dynamodb" if configured_data == "dynamodb" else "sqlite",
+            "database": configured_data,
             "dataBackend": configured_data,
-            "activeOrmDatabase": "sqlite",
+            "dynamodbConnected": ddb_connected,
+            "dynamodbStatus": ddb_health.get("status"),
+            "dynamodbTablesVerified": ddb_health.get("tablesVerified", []),
+            "dynamodbTablesMissing": ddb_health.get("tablesMissing", []),
+            "tablePrefix": app.config.get("DYNAMODB_TABLE_PREFIX", "nextgen_food_"),
+            "endpointMode": "custom" if app.config.get("DYNAMODB_ENDPOINT_URL") else "aws-default",
             "configuredNotificationBackend": configured_notif,
             "notificationBackend": active_notif,
             "awsRegion": app.config.get("AWS_REGION", "ap-south-1"),
             "iamRole": "FoodDeliveryEC2Role",
             "snsTopicName": os.getenv("SNS_TOPIC_NAME", "nextgen-food-order-events"),
             "snsTopicConfigured": bool(topic_arn),
-            "awsLive": configured_data == "dynamodb" or active_notif == "sns",
-        }), 200
+            "snsTopicArnValid": topic_arn_valid,
+            # Never claim AWS is live just because env vars are set; require real DynamoDB connectivity check
+            "awsLive": ddb_live,
+        }
+        if not is_healthy and ddb_health.get("error"):
+            payload["error"] = ddb_health["error"]
+        return jsonify(payload), (200 if is_healthy else 503)
 
-    with app.app_context():
-        # Import models so metadata is registered before create_all
-        from app import models  # noqa: F401
+    # Startup validation: verify DynamoDB access and all 7 required tables exist (never creates/deletes tables)
+    should_validate = (
+        run_startup_check
+        and not app.config.get("SKIP_DYNAMODB_STARTUP_CHECK")
+        and app.config.get("DATA_BACKEND") == "dynamodb"
+    )
+    if should_validate:
+        with app.app_context():
+            validate_dynamodb_startup(app)
 
-        db.create_all()
-        _ensure_schema_columns()
-
-        if app.config.get("SEED_DEMO_DATA") and app.config.get("ENV_NAME") != "production":
+    if app.config.get("SEED_DEMO_DATA") and app.config.get("ENV_NAME") != "production":
+        with app.app_context():
             from app.services.seed_service import seed_demo_data
 
             seed_result = seed_demo_data()
             app.logger.info("Demo seed check completed: %s", seed_result)
 
     return app
-
-
-def _ensure_schema_columns() -> None:
-    """Safely add new columns to existing SQLite tables without dropping data."""
-    from sqlalchemy import inspect, text
-
-    inspector = inspect(db.engine)
-    migrations = {
-        "restaurants": [
-            ("cuisine_origin", "VARCHAR(20) NOT NULL DEFAULT 'INDIAN'"),
-            ("region", "VARCHAR(60) NOT NULL DEFAULT 'North Indian'"),
-            ("country_or_state", "VARCHAR(60) NOT NULL DEFAULT 'India'"),
-            ("timezone", "VARCHAR(64) NOT NULL DEFAULT 'Asia/Kolkata'"),
-            ("open_time", "VARCHAR(8) NOT NULL DEFAULT '07:00'"),
-            ("close_time", "VARCHAR(8) NOT NULL DEFAULT '23:00'"),
-            ("operating_days", "VARCHAR(40) NOT NULL DEFAULT 'mon,tue,wed,thu,fri,sat,sun'"),
-        ],
-        "menu_items": [
-            ("cuisine", "VARCHAR(60) NOT NULL DEFAULT 'Indian'"),
-            ("cuisine_origin", "VARCHAR(20) NOT NULL DEFAULT 'INDIAN'"),
-            ("region", "VARCHAR(60) NOT NULL DEFAULT 'North Indian'"),
-            ("spice_level", "VARCHAR(20) NOT NULL DEFAULT 'Medium'"),
-            ("portion_info", "VARCHAR(80) NOT NULL DEFAULT 'Serves 1'"),
-            ("tags", "VARCHAR(255) NOT NULL DEFAULT ''"),
-            ("is_trending", "BOOLEAN NOT NULL DEFAULT 0"),
-            ("ingredients", "TEXT NOT NULL DEFAULT ''"),
-            ("availability_schedule", "TEXT NOT NULL DEFAULT ''"),
-        ],
-    }
-
-    with db.engine.begin() as conn:
-        for table_name, columns in migrations.items():
-            if not inspector.has_table(table_name):
-                continue
-            existing = {col["name"] for col in inspector.get_columns(table_name)}
-            for col_name, col_def in columns:
-                if col_name not in existing:
-                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
-
-
-def _ensure_sqlite_dir(uri: str) -> None:
-    prefix = "sqlite:///"
-    if uri.startswith(prefix) and not uri.endswith(":memory:"):
-        db_path = Path(uri[len(prefix):])
-        db_path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def _configure_logging(app: Flask) -> None:
@@ -164,12 +155,43 @@ def _register_error_handlers(app: Flask) -> None:
     def handle_api_error(error: ApiError):
         return jsonify(error.to_dict()), error.status_code
 
+    @app.errorhandler(DuplicateRecordError)
+    def handle_duplicate_error(error: DuplicateRecordError):
+        return jsonify({"error": str(error)}), 409
+
+    @app.errorhandler(DynamoDBValidationError)
+    def handle_ddb_validation_error(error: DynamoDBValidationError):
+        return jsonify({"error": str(error)}), 400
+
+    @app.errorhandler(DynamoDBTableMissingError)
+    def handle_ddb_table_missing(error: DynamoDBTableMissingError):
+        app.logger.error("DynamoDB table missing or inactive: %s", error)
+        return jsonify({
+            "error": "Required DynamoDB tables are missing or unavailable",
+            "backend": "dynamodb",
+        }), 503
+
+    @app.errorhandler(DynamoDBError)
+    def handle_ddb_error(error: DynamoDBError):
+        app.logger.error("DynamoDB service error: %s", error)
+        return jsonify({
+            "error": "DynamoDB service is temporarily unavailable",
+            "backend": "dynamodb",
+        }), 503
+
     @app.errorhandler(HTTPException)
     def handle_http_exception(error: HTTPException):
         return jsonify({"error": error.description or error.name}), error.code or 500
 
     @app.errorhandler(Exception)
     def handle_unexpected_error(error: Exception):
+        exc_name = type(error).__name__
+        if exc_name in {"ClientError", "BotoCoreError", "EndpointConnectionError", "NoCredentialsError"}:
+            app.logger.error("AWS DynamoDB runtime failure (%s): %s", exc_name, error)
+            return jsonify({
+                "error": "DynamoDB service is unavailable. Verify EC2 IAM role FoodDeliveryEC2Role, region, and table access.",
+                "backend": "dynamodb",
+            }), 503
         app.logger.exception("Unhandled server error: %s", error)
         return jsonify({"error": "An unexpected server error occurred"}), 500
 

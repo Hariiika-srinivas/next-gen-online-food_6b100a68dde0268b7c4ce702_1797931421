@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { MenuItem } from '../types';
+import type { EntityId, MenuItem } from '../types';
 import { DELIVERY_FEE_INR, FREE_DELIVERY_THRESHOLD_INR, TAX_RATE } from '../utils/currency';
 
 export interface CartItem {
@@ -9,13 +9,13 @@ export interface CartItem {
 }
 
 interface CartState {
-  restaurantId: number | null;
+  restaurantId: EntityId | null;
   restaurantName: string | null;
   items: CartItem[];
 }
 
 interface CartContextValue {
-  restaurantId: number | null;
+  restaurantId: EntityId | null;
   restaurantName: string | null;
   items: CartItem[];
   totalCount: number;
@@ -27,8 +27,8 @@ interface CartContextValue {
     item: MenuItem,
     restaurantName: string
   ) => { switchedRestaurant: boolean; blocked: boolean; reason?: string };
-  updateQuantity: (menuItemId: number, delta: number) => void;
-  removeItem: (menuItemId: number) => void;
+  updateQuantity: (menuItemId: EntityId, delta: number) => void;
+  removeItem: (menuItemId: EntityId) => void;
   clearCart: () => void;
 }
 
@@ -113,7 +113,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return { switchedRestaurant, blocked: false };
   }, []);
 
-  const updateQuantity = useCallback((menuItemId: number, delta: number) => {
+  const updateQuantity = useCallback((menuItemId: EntityId, delta: number) => {
     setState((prev) => {
       const nextItems = prev.items
         .map((entry) =>
@@ -127,7 +127,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const removeItem = useCallback((menuItemId: number) => {
+  const removeItem = useCallback((menuItemId: EntityId) => {
     setState((prev) => {
       const nextItems = prev.items.filter((entry) => entry.item.id !== menuItemId);
       if (nextItems.length === 0) return EMPTY_CART;

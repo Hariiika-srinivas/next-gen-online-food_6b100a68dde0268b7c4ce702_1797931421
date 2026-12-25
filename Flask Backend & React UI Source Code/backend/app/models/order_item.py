@@ -1,23 +1,42 @@
-from app.extensions import db
+from dataclasses import dataclass, field
+
+from app.models.user import new_entity_id
 
 
-class OrderItem(db.Model):
-    __tablename__ = "order_items"
+@dataclass
+class OrderItem:
+    id: str = field(default_factory=lambda: new_entity_id("oit"))
+    order_id: str = ""
+    menu_item_id: str | None = None
+    item_name: str = ""
+    unit_price: float = 0.0
+    quantity: int = 1
+    line_total: float = 0.0
+    image_url: str | None = None
 
-    id = db.Column(db.Integer, primary_key=True)
-    order_id = db.Column(
-        db.Integer, db.ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    menu_item_id = db.Column(
-        db.Integer, db.ForeignKey("menu_items.id", ondelete="SET NULL"), nullable=True
-    )
-    item_name = db.Column(db.String(140), nullable=False)
-    unit_price = db.Column(db.Numeric(10, 2), nullable=False)
-    quantity = db.Column(db.Integer, nullable=False)
-    line_total = db.Column(db.Numeric(10, 2), nullable=False)
+    def to_item(self) -> dict:
+        return {
+            "item_id": str(self.id),
+            "menu_item_id": str(self.menu_item_id) if self.menu_item_id is not None else None,
+            "item_name": self.item_name,
+            "unit_price": float(self.unit_price),
+            "quantity": int(self.quantity),
+            "line_total": float(self.line_total),
+            "image_url": self.image_url,
+        }
 
-    order = db.relationship("Order", back_populates="items")
-    menu_item = db.relationship("MenuItem")
+    @classmethod
+    def from_item(cls, item: dict, order_id: str = "") -> "OrderItem":
+        return cls(
+            id=str(item.get("item_id") or item.get("id") or new_entity_id("oit")),
+            order_id=str(order_id or item.get("order_id") or ""),
+            menu_item_id=str(item["menu_item_id"]) if item.get("menu_item_id") is not None else None,
+            item_name=str(item.get("item_name") or item.get("name") or ""),
+            unit_price=float(item.get("unit_price") or item.get("unitPrice") or 0),
+            quantity=int(item.get("quantity") or 1),
+            line_total=float(item.get("line_total") or item.get("lineTotal") or 0),
+            image_url=item.get("image_url") or item.get("imageUrl"),
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -27,5 +46,5 @@ class OrderItem(db.Model):
             "unitPrice": float(self.unit_price),
             "quantity": self.quantity,
             "lineTotal": float(self.line_total),
-            "imageUrl": self.menu_item.image_url if self.menu_item else None,
+            "imageUrl": self.image_url,
         }

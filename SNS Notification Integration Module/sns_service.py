@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+import re
 from typing import Any, Callable
 import uuid
 
@@ -59,7 +60,7 @@ def validate_notification_payload(payload: dict[str, Any]) -> dict[str, Any]:
     recipient_role = str(payload.get("recipientRole", "")).strip().upper()
     if recipient_role not in VALID_RECIPIENT_ROLES:
         raise NotificationValidationError(f"Unsupported recipientRole: {recipient_role}")
-    subject = str(payload.get("subject", "")).strip()
+    subject = " ".join(str(payload.get("subject", "")).split())
     message = str(payload.get("message", "")).strip()
     if not subject or not message:
         raise NotificationValidationError("Notification subject and message are required")
@@ -355,6 +356,16 @@ class LocalNotificationAdapter(NotificationAdapter):
         return result
 
 
+_SNS_TOPIC_ARN_RE = re.compile(r"^arn:aws:sns:[a-z0-9-]+:\d{12}:[A-Za-z0-9._-]+$")
+
+
+def is_valid_sns_topic_arn(topic_arn: str | None) -> bool:
+    """Validate that topic_arn matches the standard Amazon SNS topic ARN structure."""
+    if not topic_arn:
+        return False
+    return bool(_SNS_TOPIC_ARN_RE.match(topic_arn.strip()))
+
+
 class Boto3SNSNotificationAdapter(NotificationAdapter):
     """Real Amazon SNS publisher using Boto3 and an IAM role / env credentials."""
 
@@ -372,6 +383,11 @@ class Boto3SNSNotificationAdapter(NotificationAdapter):
         self._persist_hook = persist_hook
         if not self.topic_arn:
             raise ValueError("SNS_ORDER_TOPIC_ARN is required for live SNS mode")
+        if not is_valid_sns_topic_arn(self.topic_arn):
+            raise ValueError(
+                f"Invalid SNS_ORDER_TOPIC_ARN format: {self.topic_arn!r}. "
+                "Expected arn:aws:sns:<region>:<account-id>:<topic-name>."
+            )
         if client is not None:
             self._sns = client
         else:
@@ -457,11 +473,29 @@ class NotificationService:
 
 def create_notification_adapter(
     backend: str | None = None,
+    *,
+    topic_arn: str | None = None,
+    region_name: str | None = None,
+    client: Any | None = None,
     persist_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> NotificationAdapter:
-    """Select local mock (default, Rs. 0) or live AWS SNS adapter via env config."""
-    resolved = (backend or os.getenv("NOTIFICATION_BACKEND") or "").strip().lower()
-    topic_arn = (os.getenv("SNS_ORDER_TOPIC_ARN") or "").strip()
-    if resolved == "sns" and topic_arn:
-        return Boto3SNSNotificationAdapter(topic_arn=topic_arn, persist_hook=persist_hook)
-    return LocalNotificationAdapter(persist_hook=persist_hook)
+    """Select local mock (explicit dev/test only) or live AWS SNS adapter.
+
+    Never silently falls back to LocalNotificationAdapter when backend='sns' is selected.
+    """
+    resolved = (backend or os.getenv("NOTIFICATION_BACKEND") or "mock").strip().lower()
+    resolved_arn = (
+        topic_arn if topic_arn is not None else (os.getenv("SNS_ORDER_TOPIC_ARN") or "")
+    ).strip()
+    if resolved == "sns":
+        return Boto3SNSNotificationAdapter(
+            topic_arn=resolved_arn,
+            region_name=region_name,
+            client=client,
+            persist_hook=persist_hook,
+        )
+    if resolved == "mock":
+        return LocalNotificationAdapter(persist_hook=persist_hook)
+    raise ValueError(
+        f"Unsupported NOTIFICATION_BACKEND={resolved!r}. Expected 'sns' (production) or 'mock' (dev/test only)."
+    )

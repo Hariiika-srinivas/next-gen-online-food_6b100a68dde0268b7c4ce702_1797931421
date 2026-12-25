@@ -1,11 +1,10 @@
 from decimal import Decimal
 import uuid
 
-from app.extensions import db
 from app.models import Order, OrderItem, OrderStatus, User, UserRole
 from app.repositories import OrderRepository, RestaurantRepository
 from app.services.notification_service import dispatch_order_event
-from app.utils import ApiError, require_fields, validate_positive_int
+from app.utils import ApiError, require_fields, validate_entity_id, validate_positive_int
 from app.utils.availability import evaluate_dish_availability
 
 DELIVERY_FEE = Decimal("39.00")
@@ -26,7 +25,7 @@ class OrderService:
 
     def create_order(self, customer: User, data: dict) -> Order:
         require_fields(data, ["restaurantId", "items", "deliveryAddress", "contactPhone"])
-        restaurant_id = validate_positive_int(data["restaurantId"], "restaurantId", max_value=10**9)
+        restaurant_id = validate_entity_id(data["restaurantId"], "restaurantId")
         restaurant = self.restaurants.get_by_id(restaurant_id)
         if not restaurant:
             raise ApiError("Selected restaurant was not found", 404)
@@ -43,7 +42,7 @@ class OrderService:
         for entry in raw_items:
             if not isinstance(entry, dict):
                 raise ApiError("Each cart item must be an object", 400)
-            menu_item_id = validate_positive_int(entry.get("menuItemId"), "menuItemId", max_value=10**9)
+            menu_item_id = validate_entity_id(entry.get("menuItemId"), "menuItemId")
             quantity = validate_positive_int(entry.get("quantity"), "quantity", max_value=25)
             menu_item = self.restaurants.get_menu_item(menu_item_id)
             if not menu_item or menu_item.restaurant_id != restaurant.id:
@@ -68,9 +67,10 @@ class OrderService:
                 OrderItem(
                     menu_item_id=menu_item.id,
                     item_name=menu_item.name,
-                    unit_price=unit_price,
+                    unit_price=float(unit_price),
                     quantity=quantity,
-                    line_total=line_total,
+                    line_total=float(line_total),
+                    image_url=menu_item.image_url,
                 )
             )
 
@@ -85,24 +85,29 @@ class OrderService:
         order = Order(
             order_number=f"ORD-{uuid.uuid4().hex[:6].upper()}",
             customer_id=customer.id,
+            customer_name=customer.full_name,
             restaurant_id=restaurant.id,
+            restaurant_name=restaurant.name,
+            restaurant_address=restaurant.address,
             status=OrderStatus.PLACED.value,
             payment_method=payment_method,
             delivery_address=str(data["deliveryAddress"]).strip(),
             contact_phone=str(data["contactPhone"]).strip(),
             notes=str(data.get("notes", "")).strip()[:300],
-            subtotal=subtotal,
-            delivery_fee=delivery_fee,
-            tax=tax,
-            total=total,
+            subtotal=float(subtotal),
+            delivery_fee=float(delivery_fee),
+            tax=float(tax),
+            total=float(total),
             items=order_items,
+            customer=customer,
+            restaurant=restaurant,
         )
         saved = self.orders.save(order)
         dispatch_order_event(OrderStatus.PLACED.value, saved.to_dict())
         return saved
 
     def validate_cart(self, data: dict) -> dict:
-        restaurant_id = validate_positive_int(data.get("restaurantId"), "restaurantId", max_value=10**9)
+        restaurant_id = validate_entity_id(data.get("restaurantId"), "restaurantId")
         restaurant = self.restaurants.get_by_id(restaurant_id)
         if not restaurant:
             raise ApiError("Selected restaurant was not found", 404)
@@ -114,7 +119,7 @@ class OrderService:
         for entry in raw_items:
             if not isinstance(entry, dict):
                 continue
-            menu_item_id = validate_positive_int(entry.get("menuItemId"), "menuItemId", max_value=10**9)
+            menu_item_id = validate_entity_id(entry.get("menuItemId"), "menuItemId")
             menu_item = self.restaurants.get_menu_item(menu_item_id)
             if not menu_item or menu_item.restaurant_id != restaurant.id:
                 issue = {"menuItemId": menu_item_id, "name": "Unknown dish", "reason": "Not found in this restaurant"}
@@ -139,7 +144,7 @@ class OrderService:
                 })
         return {"valid": len(issues) == 0, "issues": issues, "items": results}
 
-    def get_order_authorized(self, user: User, order_id: int) -> Order:
+    def get_order_authorized(self, user: User, order_id: str) -> Order:
         order = self.orders.get_by_id(order_id)
         if not order:
             raise ApiError("Order not found", 404)
@@ -147,7 +152,7 @@ class OrderService:
         if user.role == UserRole.CUSTOMER.value and order.customer_id == user.id:
             return order
         if user.role == UserRole.RESTAURANT.value:
-            restaurant = self.restaurants.get_by_owner(user.id)
+            restaurant = self.restaurants.get_by_owner(user.id, include_menu=False)
             if restaurant and order.restaurant_id == restaurant.id:
                 return order
         if user.role == UserRole.DELIVERY_PARTNER.value:
@@ -158,8 +163,8 @@ class OrderService:
 
         raise ApiError("You do not have permission to view this order", 403)
 
-    def restaurant_update_status(self, owner: User, order_id: int, next_status: str) -> Order:
-        restaurant = self.restaurants.get_by_owner(owner.id)
+    def restaurant_update_status(self, owner: User, order_id: str, next_status: str) -> Order:
+        restaurant = self.restaurants.get_by_owner(owner.id, include_menu=False)
         if not restaurant:
             raise ApiError("Restaurant profile not found", 404)
 
@@ -176,12 +181,11 @@ class OrderService:
                 f"Cannot transition order from {order.status} to {target}", 400
             )
 
-        order.status = target
-        db.session.commit()
-        dispatch_order_event(target, order.to_dict())
-        return order
+        updated = self.orders.update_status(order.id, target)
+        dispatch_order_event(target, updated.to_dict())
+        return updated
 
-    def customer_cancel_order(self, customer: User, order_id: int) -> Order:
+    def customer_cancel_order(self, customer: User, order_id: str) -> Order:
         order = self.orders.get_by_id(order_id)
         if not order:
             raise ApiError("Order not found", 404)
@@ -194,7 +198,6 @@ class OrderService:
             raise ApiError(
                 f"Orders in status {order.status} cannot be cancelled", 400
             )
-        order.status = OrderStatus.CANCELLED.value
-        db.session.commit()
-        dispatch_order_event(OrderStatus.CANCELLED.value, order.to_dict())
-        return order
+        updated = self.orders.update_status(order.id, OrderStatus.CANCELLED.value)
+        dispatch_order_event(OrderStatus.CANCELLED.value, updated.to_dict())
+        return updated

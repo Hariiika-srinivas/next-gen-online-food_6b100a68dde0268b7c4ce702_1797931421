@@ -1,14 +1,9 @@
-from app.extensions import db
+from app.services.dynamodb_bridge import FoodDeliveryStore, get_nosql_store
 
 
 class BaseRepository:
-    """Base repository abstraction so Milestone 2 can swap SQLAlchemy for DynamoDB."""
+    """Base DynamoDB repository delegating all persistence to FoodDeliveryStore."""
 
-    def save(self, entity):
-        db.session.add(entity)
-        db.session.commit()
-        return entity
-
-    def delete(self, entity) -> None:
-        db.session.delete(entity)
-        db.session.commit()
+    @property
+    def store(self) -> FoodDeliveryStore:
+        return get_nosql_store()

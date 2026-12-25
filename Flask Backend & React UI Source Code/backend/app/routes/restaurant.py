@@ -48,17 +48,17 @@ def add_menu_item():
     return jsonify({"item": item.to_dict()}), 201
 
 
-@restaurant_bp.put("/menu/<int:item_id>")
+@restaurant_bp.put("/menu/<string:item_id>")
 @roles_required(UserRole.RESTAURANT)
-def edit_menu_item(item_id: int):
+def edit_menu_item(item_id: str):
     data = request.get_json(silent=True) or {}
     item = restaurant_service.update_menu_item(current_user(), item_id, data)
     return jsonify({"item": item.to_dict()}), 200
 
 
-@restaurant_bp.delete("/menu/<int:item_id>")
+@restaurant_bp.delete("/menu/<string:item_id>")
 @roles_required(UserRole.RESTAURANT)
-def delete_menu_item(item_id: int):
+def delete_menu_item(item_id: str):
     restaurant_service.delete_menu_item(current_user(), item_id)
     return jsonify({"message": "Menu item deleted"}), 200
 
@@ -71,9 +71,9 @@ def list_orders():
     return jsonify({"orders": [order.to_dict() for order in orders]}), 200
 
 
-@restaurant_bp.patch("/orders/<int:order_id>/status")
+@restaurant_bp.patch("/orders/<string:order_id>/status")
 @roles_required(UserRole.RESTAURANT)
-def update_order_status(order_id: int):
+def update_order_status(order_id: str):
     data = request.get_json(silent=True) or {}
     order = order_service.restaurant_update_status(
         current_user(), order_id, str(data.get("status", ""))

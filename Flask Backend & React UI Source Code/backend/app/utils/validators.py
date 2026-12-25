@@ -46,3 +46,15 @@ def validate_non_negative_number(value, field_name: str = "price") -> Decimal:
     if dec < Decimal("0.00"):
         raise ApiError(f"{field_name} cannot be negative", 400)
     return dec
+
+
+ENTITY_ID_REGEX = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def validate_entity_id(value, field_name: str = "id") -> str:
+    if value is None or isinstance(value, bool):
+        raise ApiError(f"{field_name} is required", 400)
+    text = str(value).strip()
+    if not ENTITY_ID_REGEX.match(text):
+        raise ApiError(f"{field_name} has an invalid format", 400)
+    return text

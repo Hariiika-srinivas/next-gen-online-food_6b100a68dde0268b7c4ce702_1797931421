@@ -1,10 +1,16 @@
-from app.extensions import db
-from app.models.user import utcnow
+from dataclasses import dataclass, field
+
+from app.models.user import utcnow_iso
 
 
-class RevokedToken(db.Model):
-    __tablename__ = "revoked_tokens"
+@dataclass
+class RevokedToken:
+    jti: str = ""
+    revoked_at: str = field(default_factory=utcnow_iso)
 
-    id = db.Column(db.Integer, primary_key=True)
-    jti = db.Column(db.String(64), unique=True, nullable=False, index=True)
-    revoked_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    def to_item(self) -> dict:
+        return {"jti": str(self.jti), "revoked_at": self.revoked_at or utcnow_iso()}
+
+    @classmethod
+    def from_item(cls, item: dict) -> "RevokedToken":
+        return cls(jti=str(item.get("jti") or ""), revoked_at=str(item.get("revoked_at") or ""))

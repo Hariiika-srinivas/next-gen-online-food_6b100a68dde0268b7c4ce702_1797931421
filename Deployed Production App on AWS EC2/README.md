@@ -40,7 +40,7 @@ Nginx Reverse Proxy
 
 ## Deployment Checklist (Run on Ubuntu EC2 in `ap-south-1`)
 1. Clone your GitHub repo to `/opt/nextgen-food`.
-2. Ensure your existing **`FoodDeliveryEC2Role`** IAM role has the least-privilege inline policy from `IAM Policies & EC2 Provisioning Guide/delivery-ec2-app-policy.json` attached, and select **`FoodDeliveryEC2Role`** as the EC2 IAM instance profile (with IMDSv2 required).
+2. Ensure your existing **`FoodDeliveryEC2Role`** IAM role has the customer-managed policy **`FoodDeliveryEC2AppPolicy`** (from `IAM Policies & EC2 Provisioning Guide/FoodDeliveryEC2AppPolicy.json`) attached, and select **`FoodDeliveryEC2Role`** as the EC2 IAM instance profile (with IMDSv2 required).
 3. Create `Flask Backend & React UI Source Code/backend/.env` with **real** server-side values (never commit `.env`):
    - `FLASK_ENV=production`
    - `SECRET_KEY=<generate with: python3 -c "import secrets; print(secrets.token_hex(32))">`
@@ -48,13 +48,14 @@ Nginx Reverse Proxy
    - `SEED_DEMO_DATA=false`
    - `CORS_ORIGINS=http://<EC2_PUBLIC_IP_OR_DOMAIN>`
    - `AWS_REGION=ap-south-1`
-   - `DATA_BACKEND=dynamodb`
+   - `DATA_BACKEND=dynamodb` *(strictly required in production — SQLite and mock fallbacks are disabled)*
    - `DYNAMODB_TABLE_PREFIX=nextgen_food_`
-   - `DYNAMODB_ENDPOINT_URL=` *(keep empty — empty, `NONE`, or `null` omits `endpoint_url` for real AWS DynamoDB)*
-   - `NOTIFICATION_BACKEND=sns`
+   - `DYNAMODB_ENDPOINT_URL=` *(keep empty — empty, `NONE`, or `null` omits `endpoint_url` for real AWS DynamoDB via EC2 IAM role `FoodDeliveryEC2Role`)*
+   - `NOTIFICATION_BACKEND=sns` *(or `mock` until an SNS subscriber confirms email/SMS)*
    - `SNS_TOPIC_NAME=nextgen-food-order-events`
-   - `SNS_ORDER_TOPIC_ARN=` *(populate only after creating the topic and confirming live ARN)*
-4. Run:
+   - `SNS_ORDER_TOPIC_ARN=arn:aws:sns:ap-south-1:469785781793:nextgen-food-order-events` *(0 subscriptions currently exist — confirm an email subscription before expecting delivery)*
+4. Ensure all 7 DynamoDB tables exist in `ap-south-1` (`nextgen_food_users`, `nextgen_food_restaurants`, `nextgen_food_menus`, `nextgen_food_orders`, `nextgen_food_delivery`, `nextgen_food_revoked_tokens`, `nextgen_food_notifications`). The Flask app validates table access on startup via `DescribeTable` and never creates or deletes tables automatically.
+5. Run:
    ```bash
    chmod +x "/opt/nextgen-food/Deployed Production App on AWS EC2/deploy.sh"
    "/opt/nextgen-food/Deployed Production App on AWS EC2/deploy.sh"

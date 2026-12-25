@@ -5,7 +5,7 @@
 - **Project Leader:** M Harika (Team Size: 5)
 - **Repository:** `Hariiika-srinivas/next-gen-online-food_6b100a68dde0268b7c4ce702_1797931421`
 - **Source Layout:**
-  - `Flask Backend & React UI Source Code/backend/` — Python Flask + SQLAlchemy + SQLite REST API
+  - `Flask Backend & React UI Source Code/backend/` — Python Flask + Boto3 + AWS DynamoDB REST API
   - `Flask Backend & React UI Source Code/frontend/` — React 19 + TypeScript + Vite + Tailwind CSS UI
 
 ## Portable Image Handling (Windows & Spaces/`&` Safe)
@@ -16,7 +16,7 @@ All original studio photographs and regional dish photographs are served via por
 
 No `SUBST` drive is required. You can run directly from the cloned repository folder (or from `R:\backend` and `R:\frontend` if you prefer).
 
-### 1. Backend (Python 3.12 + Flask + SQLite)
+### 1. Backend (Python 3.12 + Flask + AWS DynamoDB / Local Mock)
 
 ```powershell
 Set-Location ".\Flask Backend & React UI Source Code\backend"
@@ -24,6 +24,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# For local development without AWS credentials, set DATA_BACKEND=mock in .env.
+# In production on EC2, DATA_BACKEND=dynamodb is strictly required (no SQLite or mock fallback).
 python run.py
 ```
 
@@ -81,7 +83,7 @@ Checks all 80 menu items and 15 restaurants for missing files, `/@fs/` or machin
 ## Environment Files (Separate & Gitignored)
 
 - **Backend:** `Flask Backend & React UI Source Code/backend/.env` (copy from `backend/.env.example`)
-  - Keys: `FLASK_ENV`, `PORT`, `SECRET_KEY`, `JWT_SECRET_KEY`, `DATABASE_URL`, `CORS_ORIGINS`, `SEED_DEMO_DATA`, `DEMO_USER_PASSWORD`
+  - Keys: `FLASK_ENV`, `PORT`, `SECRET_KEY`, `JWT_SECRET_KEY`, `DATA_BACKEND`, `AWS_REGION`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`, `NOTIFICATION_BACKEND`, `SNS_ORDER_TOPIC_ARN`, `SNS_TOPIC_NAME`, `CORS_ORIGINS`, `SEED_DEMO_DATA`, `DEMO_USER_PASSWORD`
 - **Frontend:** `Flask Backend & React UI Source Code/frontend/.env.local` (copy from `frontend/.env.example`)
   - Keys: `VITE_API_PROXY_TARGET`, `VITE_API_BASE_URL`
 - Never commit `.env` or `.env.local` files or real secrets.

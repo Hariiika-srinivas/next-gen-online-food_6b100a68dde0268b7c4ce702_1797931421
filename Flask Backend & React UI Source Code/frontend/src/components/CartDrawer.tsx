@@ -8,10 +8,10 @@ import { useCart } from '../context/CartContext';
 import { useToast } from '../context/ToastContext';
 import { resolveOptionalFoodImage } from '../imageAssets';
 import { FREE_DELIVERY_THRESHOLD_INR, formatINR } from '../utils/currency';
-import type { ComputedAvailability, OrderRecord } from '../types';
+import type { ComputedAvailability, EntityId, OrderRecord } from '../types';
 
 interface UnavailableCartEntry {
-  menuItemId: number;
+  menuItemId: EntityId;
   name: string;
   label?: string;
   reason?: string;
@@ -75,7 +75,7 @@ export function CartDrawer({ open, onClose, onOrderCreated }: CartDrawerProps) {
   const [submitting, setSubmitting] = useState(false);
   const [validating, setValidating] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [unavailableMap, setUnavailableMap] = useState<Record<number, UnavailableCartEntry>>({});
+  const [unavailableMap, setUnavailableMap] = useState<Record<string, UnavailableCartEntry>>({});
   const [error, setError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
 
@@ -106,9 +106,9 @@ export function CartDrawer({ open, onClose, onOrderCreated }: CartDrawerProps) {
         });
         if (cancelled) return;
         const flagged = data.issues || [];
-        const map: Record<number, UnavailableCartEntry> = {};
+        const map: Record<string, UnavailableCartEntry> = {};
         for (const entry of flagged) {
-          map[entry.menuItemId] = entry;
+          map[String(entry.menuItemId)] = entry;
         }
         setUnavailableMap(map);
         if (!data.valid) {
@@ -295,7 +295,7 @@ export function CartDrawer({ open, onClose, onOrderCreated }: CartDrawerProps) {
 
               <ul className="divide-y divide-stone-200 border-y border-stone-200">
                 {items.map(({ item, quantity }) => {
-                  const issue = unavailableMap[item.id];
+                  const issue = unavailableMap[String(item.id)];
                   return (
                     <li key={item.id} className="flex gap-3 py-4">
                       <CartItemThumb imageUrl={item.imageUrl} name={item.name} />

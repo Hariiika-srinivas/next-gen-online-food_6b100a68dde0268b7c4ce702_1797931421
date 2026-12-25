@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import type { MenuItem, Restaurant } from '../types';
+import type { EntityId, MenuItem, Restaurant } from '../types';
 
 export interface CatalogParams {
   search?: string;
@@ -21,11 +21,11 @@ const CACHE_TTL_MS = 60_000;
 
 const restaurantsCache = new Map<string, CacheEntry<Restaurant[]>>();
 const menuItemsCache = new Map<string, CacheEntry<MenuItem[]>>();
-const restaurantDetailCache = new Map<number, CacheEntry<Restaurant>>();
+const restaurantDetailCache = new Map<string, CacheEntry<Restaurant>>();
 
 const inFlightRestaurants = new Map<string, Promise<Restaurant[]>>();
 const inFlightMenuItems = new Map<string, Promise<MenuItem[]>>();
-const inFlightRestaurantDetail = new Map<number, Promise<Restaurant>>();
+const inFlightRestaurantDetail = new Map<string, Promise<Restaurant>>();
 
 export function normalizeCatalogParams(params: CatalogParams = {}): Record<string, string | number> {
   const normalized: Record<string, string | number> = {};
@@ -82,8 +82,8 @@ export function getCachedMenuItems(params: CatalogParams = {}): MenuItem[] | nul
   return menuItemsCache.get(buildCacheKey(params))?.data ?? null;
 }
 
-export function getCachedRestaurantDetail(id: number): Restaurant | null {
-  return restaurantDetailCache.get(id)?.data ?? null;
+export function getCachedRestaurantDetail(id: EntityId): Restaurant | null {
+  return restaurantDetailCache.get(String(id))?.data ?? null;
 }
 
 export function isRestaurantsCacheFresh(params: CatalogParams = {}): boolean {
@@ -199,28 +199,29 @@ export async function fetchMenuItemsCached(
 }
 
 export async function fetchRestaurantDetailCached(
-  id: number,
+  id: EntityId,
   options: { force?: boolean } = {}
 ): Promise<Restaurant> {
-  const existing = restaurantDetailCache.get(id);
+  const key = String(id);
+  const existing = restaurantDetailCache.get(key);
   if (!options.force && isFresh(existing)) {
     return existing.data;
   }
 
-  const pending = inFlightRestaurantDetail.get(id);
+  const pending = inFlightRestaurantDetail.get(key);
   if (pending) return pending;
 
   const promise = apiClient
-    .get<{ restaurant: Restaurant }>(`/customer/restaurants/${id}`)
+    .get<{ restaurant: Restaurant }>(`/customer/restaurants/${encodeURIComponent(key)}`)
     .then(({ data }) => {
-      restaurantDetailCache.set(id, { data: data.restaurant, fetchedAt: Date.now() });
+      restaurantDetailCache.set(key, { data: data.restaurant, fetchedAt: Date.now() });
       return data.restaurant;
     })
     .finally(() => {
-      inFlightRestaurantDetail.delete(id);
+      inFlightRestaurantDetail.delete(key);
     });
 
-  inFlightRestaurantDetail.set(id, promise);
+  inFlightRestaurantDetail.set(key, promise);
   return promise;
 }
 

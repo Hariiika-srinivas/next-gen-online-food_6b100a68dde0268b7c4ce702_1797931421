@@ -1,3 +1,5 @@
+export type EntityId = string | number;
+
 export type UserRole = 'CUSTOMER' | 'RESTAURANT' | 'DELIVERY_PARTNER';
 
 export type CuisineOrigin = 'INDIAN' | 'INTERNATIONAL';
@@ -13,7 +15,7 @@ export type OrderStatus =
   | 'CANCELLED';
 
 export interface User {
-  id: number;
+  id: EntityId;
   fullName: string;
   email: string;
   phone: string;
@@ -33,8 +35,8 @@ import type {
 export type { AvailabilityState, AvailabilityWindow, ComputedAvailability, DayCode };
 
 export interface MenuItem {
-  id: number;
-  restaurantId: number;
+  id: EntityId;
+  restaurantId: EntityId;
   restaurantName: string | null;
   restaurantRating?: number | null;
   name: string;
@@ -58,8 +60,8 @@ export interface MenuItem {
 }
 
 export interface Restaurant {
-  id: number;
-  ownerId: number;
+  id: EntityId;
+  ownerId: EntityId;
   name: string;
   cuisine: string;
   cuisineOrigin: CuisineOrigin;
@@ -94,8 +96,8 @@ export interface CatalogStats {
 }
 
 export interface OrderItem {
-  id: number;
-  menuItemId: number | null;
+  id: EntityId;
+  menuItemId: EntityId | null;
   name: string;
   imageUrl?: string | null;
   unitPrice: number;
@@ -104,9 +106,9 @@ export interface OrderItem {
 }
 
 export interface DeliveryInfo {
-  id: number;
-  orderId: number;
-  partnerId: number | null;
+  id: EntityId;
+  orderId: EntityId;
+  partnerId: EntityId | null;
   partnerName: string | null;
   partnerPhone: string | null;
   status: 'ASSIGNED' | 'PICKED_UP' | 'DELIVERED';
@@ -118,11 +120,11 @@ export interface DeliveryInfo {
 }
 
 export interface OrderRecord {
-  id: number;
+  id: EntityId;
   orderNumber: string;
-  customerId: number;
+  customerId: EntityId;
   customerName: string | null;
-  restaurantId: number;
+  restaurantId: EntityId;
   restaurantName: string | null;
   restaurantAddress: string | null;
   status: OrderStatus;
@@ -185,13 +187,13 @@ export interface CatalogValidationReport {
 }
 
 export interface NotificationRecord {
-  id: number;
+  id: EntityId;
   notificationId: string;
-  orderId: number;
+  orderId: EntityId;
   orderNumber: string;
   eventType: string;
   recipientRole: UserRole;
-  recipientId: number | null;
+  recipientId: EntityId | null;
   subject: string;
   message: string;
   channel: 'AWS_SNS' | 'LOCAL_MOCK' | string;

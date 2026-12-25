@@ -9,6 +9,11 @@ BACKEND_DIR="$APP_ROOT/Flask Backend & React UI Source Code/backend"
 FRONTEND_DIR="$APP_ROOT/Flask Backend & React UI Source Code/frontend"
 DEPLOY_DIR="$APP_ROOT/Deployed Production App on AWS EC2"
 
+if [ ! -f "$BACKEND_DIR/.env" ]; then
+  echo "ERROR: Missing $BACKEND_DIR/.env. Copy .env.example to .env and configure production values first." >&2
+  exit 1
+fi
+
 echo "1/5 Preparing Python virtual environment..."
 python3 -m venv "$APP_ROOT/venv"
 "$APP_ROOT/venv/bin/pip" install --upgrade pip
@@ -40,6 +45,17 @@ sudo systemctl restart nextgen-food
 sudo systemctl reload nginx
 
 echo "5/5 Verifying health endpoint..."
-curl -fsS http://127.0.0.1/api/health
-echo ""
+HEALTH_OK=0
+for i in $(seq 1 10); do
+  if curl -fsS http://127.0.0.1/api/health; then
+    echo ""
+    HEALTH_OK=1
+    break
+  fi
+  sleep 2
+done
+if [ "$HEALTH_OK" -ne 1 ]; then
+  echo "ERROR: Health check failed after waiting for Gunicorn. Inspect: sudo journalctl -u nextgen-food -n 50" >&2
+  exit 1
+fi
 echo "Deployment verified locally via Nginx -> Gunicorn -> Flask."

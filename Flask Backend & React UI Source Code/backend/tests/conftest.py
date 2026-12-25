@@ -1,17 +1,16 @@
 import pytest
 
 from app import create_app
-from app.extensions import db
+from app.services.dynamodb_bridge import reset_store
 
 
 @pytest.fixture()
 def app():
+    reset_store()
     application = create_app("testing")
     with application.app_context():
-        db.create_all()
         yield application
-        db.session.remove()
-        db.drop_all()
+    reset_store(application)
 
 
 @pytest.fixture()

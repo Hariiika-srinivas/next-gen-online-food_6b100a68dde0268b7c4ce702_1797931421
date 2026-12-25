@@ -206,6 +206,18 @@ class FoodDeliveryStore(ABC):
     @abstractmethod
     def list_notifications_by_role(self, recipient_role: str) -> list[dict[str, Any]]: ...
 
+    def list_all_menu_items(self) -> list[dict[str, Any]]:
+        return (
+            self.list_menu_by_origin("INDIAN")
+            + self.list_menu_by_origin("INTERNATIONAL")
+        )
+
+    def verify_tables(self) -> dict[str, Any]:
+        return {"status": "ok", "liveAws": False, "tablesVerified": [], "tablesMissing": []}
+
+    def health_check(self) -> dict[str, Any]:
+        return {"status": "ok", "liveAws": False, "dynamodbConnected": False}
+
 
 def _validate_user(item: dict[str, Any]) -> dict[str, Any]:
     email = str(item.get("email", "")).strip().lower()
@@ -554,6 +566,25 @@ class DynamoDBLocalMockStore(FoodDeliveryStore):
         rows = [v for v in self._notifications.values() if v["recipient_role"] == target]
         return [dict(r) for r in sorted(rows, key=lambda x: x["created_at"], reverse=True)]
 
+    def list_all_menu_items(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in sorted(self._menus.values(), key=lambda x: (x["restaurant_id"], x["food_item_id"]))]
+
+    def verify_tables(self) -> dict[str, Any]:
+        prefix = os.getenv("DYNAMODB_TABLE_PREFIX", "nextgen_food_")
+        tables = [f"{prefix}{name}" for name in REQUIRED_LOGICAL_TABLES]
+        return {
+            "status": "mock",
+            "liveAws": False,
+            "dynamodbConnected": False,
+            "region": os.getenv("AWS_REGION", "ap-south-1"),
+            "tablePrefix": prefix,
+            "tablesVerified": tables,
+            "tablesMissing": [],
+        }
+
+    def health_check(self) -> dict[str, Any]:
+        return self.verify_tables()
+
 
 class Boto3DynamoDBStore(FoodDeliveryStore):
     """Real Amazon DynamoDB adapter using Boto3 resources and GSI Queries."""
@@ -566,6 +597,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         table_prefix: str | None = None,
         endpoint_url: str | None = None,
         resource: Any | None = None,
+        client: Any | None = None,
     ) -> None:
         self.region_name = (region_name or os.getenv("AWS_REGION") or "ap-south-1").strip()
         self.table_prefix = table_prefix if table_prefix is not None else os.getenv(
@@ -575,6 +607,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             endpoint_url if endpoint_url is not None else os.getenv("DYNAMODB_ENDPOINT_URL")
         )
         self.endpoint_url = normalize_endpoint_url(raw_endpoint)
+        self._explicit_client = client
 
         if resource is not None:
             self._ddb = resource
@@ -586,6 +619,9 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
                 kwargs["endpoint_url"] = self.endpoint_url
             self._ddb = boto3.resource("dynamodb", **kwargs)
 
+        self._table_names: list[str] = [
+            f"{self.table_prefix}{name}" for name in REQUIRED_LOGICAL_TABLES
+        ]
         self._users = self._ddb.Table(f"{self.table_prefix}users")
         self._revoked = self._ddb.Table(f"{self.table_prefix}revoked_tokens")
         self._restaurants = self._ddb.Table(f"{self.table_prefix}restaurants")
@@ -594,19 +630,123 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         self._delivery = self._ddb.Table(f"{self.table_prefix}delivery")
         self._notifications = self._ddb.Table(f"{self.table_prefix}notifications")
 
+    def _get_client(self) -> Any:
+        if self._explicit_client is not None:
+            return self._explicit_client
+        meta_client = getattr(getattr(self._ddb, "meta", None), "client", None)
+        if meta_client is not None:
+            return meta_client
+        import boto3  # type: ignore
+
+        kwargs: dict[str, Any] = {"region_name": self.region_name}
+        if self.endpoint_url is not None:
+            kwargs["endpoint_url"] = self.endpoint_url
+        return boto3.client("dynamodb", **kwargs)
+
     @staticmethod
     def _key_eq(attr: str, val: Any):
         from boto3.dynamodb.conditions import Key  # type: ignore
 
         return Key(attr).eq(val)
 
+    def _query_all(self, table: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        last_key = None
+        while True:
+            call_kwargs = dict(kwargs)
+            if last_key is not None:
+                call_kwargs["ExclusiveStartKey"] = last_key
+            resp = table.query(**call_kwargs)
+            items.extend(from_dynamodb_safe(item) for item in resp.get("Items", []))
+            last_key = resp.get("LastEvaluatedKey")
+            if not last_key:
+                break
+        return items
+
     def _query_index(self, table: Any, index_name: str, key_expr: Any, forward: bool = True) -> list[dict[str, Any]]:
-        resp = table.query(
+        return self._query_all(
+            table,
             IndexName=index_name,
             KeyConditionExpression=key_expr,
             ScanIndexForward=forward,
         )
-        return [from_dynamodb_safe(item) for item in resp.get("Items", [])]
+
+    def verify_tables(self) -> dict[str, Any]:
+        """Confirm all 7 required tables exist and are accessible via DescribeTable only.
+
+        NEVER creates or deletes tables.
+        """
+        client = self._get_client()
+        verified: list[str] = []
+        missing: list[str] = []
+        errors: dict[str, str] = {}
+
+        for table_name in self._table_names:
+            try:
+                desc = client.describe_table(TableName=table_name)
+                status = (desc.get("Table", {}) or {}).get("TableStatus", "ACTIVE")
+                if status in {"ACTIVE", "UPDATING"}:
+                    verified.append(table_name)
+                else:
+                    missing.append(table_name)
+                    errors[table_name] = f"Table status is {status}"
+            except Exception as exc:
+                code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+                if code == "ResourceNotFoundException":
+                    missing.append(table_name)
+                    errors[table_name] = "Table not found"
+                else:
+                    raise DynamoDBError(
+                        f"Failed to verify DynamoDB table '{table_name}' in region '{self.region_name}': "
+                        f"{code or type(exc).__name__}: {exc}"
+                    ) from exc
+
+        if missing:
+            err = DynamoDBTableMissingError(
+                "Missing or inactive required DynamoDB tables "
+                f"(region={self.region_name}, prefix={self.table_prefix!r}): {', '.join(missing)}"
+            )
+            err.tables_verified = verified  # type: ignore[attr-defined]
+            err.tables_missing = missing  # type: ignore[attr-defined]
+            raise err
+
+        return {
+            "status": "connected",
+            "liveAws": True,
+            "dynamodbConnected": True,
+            "region": self.region_name,
+            "tablePrefix": self.table_prefix,
+            "endpointMode": "custom" if self.endpoint_url else "aws-default",
+            "tablesVerified": verified,
+            "tablesMissing": missing,
+            "errors": errors,
+        }
+
+    def health_check(self) -> dict[str, Any]:
+        try:
+            return self.verify_tables()
+        except DynamoDBTableMissingError as exc:
+            return {
+                "status": "error",
+                "liveAws": False,
+                "dynamodbConnected": False,
+                "region": self.region_name,
+                "tablePrefix": self.table_prefix,
+                "tablesVerified": list(getattr(exc, "tables_verified", [])),
+                "tablesMissing": list(getattr(exc, "tables_missing", [])),
+                "error": str(exc),
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "liveAws": False,
+                "dynamodbConnected": False,
+                "region": self.region_name,
+                "tablePrefix": self.table_prefix,
+                "tablesVerified": [],
+                "tablesMissing": [],
+                "error": str(exc),
+            }
 
     # Users
     def put_user(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -650,6 +790,9 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
     # Restaurants
     def put_restaurant(self, item: dict[str, Any]) -> dict[str, Any]:
         record = _validate_restaurant(item)
+        existing_owner = self.get_restaurant_by_owner(record["owner_id"])
+        if existing_owner and existing_owner["restaurant_id"] != record["restaurant_id"]:
+            raise DuplicateRecordError("Owner already has a registered restaurant")
         self._restaurants.put_item(Item=to_dynamodb_safe(record))
         return record
 
@@ -704,8 +847,10 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         return items[0] if items else None
 
     def list_menu_by_restaurant(self, restaurant_id: str) -> list[dict[str, Any]]:
-        resp = self._menus.query(KeyConditionExpression=self._key_eq("restaurant_id", restaurant_id))
-        return [from_dynamodb_safe(i) for i in resp.get("Items", [])]
+        return self._query_all(
+            self._menus,
+            KeyConditionExpression=self._key_eq("restaurant_id", restaurant_id),
+        )
 
     def list_menu_by_origin(
         self, cuisine_origin: str, category: str | None = None
@@ -758,14 +903,69 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             forward=True,
         )
 
+    @staticmethod
+    def _is_conditional_check_failed(exc: Exception) -> bool:
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+        return code == "ConditionalCheckFailedException"
+
+    @staticmethod
+    def _attr_exists(attr: str):
+        from boto3.dynamodb.conditions import Attr  # type: ignore
+
+        return Attr(attr).exists()
+
+    @staticmethod
+    def _attr_not_exists(attr: str):
+        from boto3.dynamodb.conditions import Attr  # type: ignore
+
+        return Attr(attr).not_exists()
+
+    @staticmethod
+    def _attr_eq(attr: str, val: Any):
+        from boto3.dynamodb.conditions import Attr  # type: ignore
+
+        return Attr(attr).eq(val)
+
+    def _put_item_checked(self, table: Any, item: dict[str, Any], *, condition: Any | None = None, conflict_message: str = "Record conflict") -> None:
+        kwargs: dict[str, Any] = {"Item": to_dynamodb_safe(item)}
+        if condition is not None:
+            kwargs["ConditionExpression"] = condition
+        try:
+            table.put_item(**kwargs)
+        except Exception as exc:
+            if self._is_conditional_check_failed(exc):
+                raise DuplicateRecordError(conflict_message) from exc
+            raise
+
     def update_order_status(
-        self, order_id: str, status: str, extra: dict[str, Any] | None = None
+        self,
+        order_id: str,
+        status: str,
+        extra: dict[str, Any] | None = None,
+        expected_status: str | None = None,
     ) -> dict[str, Any]:
         existing = self.get_order(order_id)
         if not existing:
             raise DynamoDBError(f"Order not found: {order_id}")
-        merged = {**existing, **(extra or {}), "status": status.strip().upper()}
-        return self.put_order(merged)
+        next_status = status.strip().upper()
+        if expected_status is not None and existing.get("status") != expected_status.strip().upper():
+            raise DynamoDBError(
+                f"Order {order_id} status changed concurrently (expected {expected_status}, found {existing.get('status')})"
+            )
+        merged = {**existing, **(extra or {}), "status": next_status}
+        record = _validate_order(merged)
+        cond = self._attr_exists("order_id")
+        if expected_status is not None:
+            cond = cond & self._attr_eq("status", expected_status.strip().upper())
+        else:
+            cond = cond & self._attr_eq("status", str(existing.get("status", "")))
+        self._put_item_checked(
+            self._orders,
+            record,
+            condition=cond,
+            conflict_message=f"Order {order_id} was modified concurrently; please retry.",
+        )
+        return record
 
     # Deliveries
     def put_delivery(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -773,7 +973,16 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         existing = self.get_delivery_by_order(record["order_id"])
         if existing and existing["delivery_id"] != record["delivery_id"]:
             raise DuplicateRecordError(f"Order {record['order_id']} already has a delivery")
-        self._delivery.put_item(Item=to_dynamodb_safe(record))
+        self._put_item_checked(
+            self._delivery,
+            record,
+            condition=(
+                self._attr_exists("delivery_id")
+                if existing and existing["delivery_id"] == record["delivery_id"]
+                else self._attr_not_exists("delivery_id")
+            ),
+            conflict_message=f"Delivery {record['delivery_id']} conflict; please retry.",
+        )
         return record
 
     def get_delivery(self, delivery_id: str) -> dict[str, Any] | None:
@@ -798,7 +1007,14 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         existing = self.get_delivery(delivery_id)
         if not existing:
             raise DynamoDBError(f"Delivery not found: {delivery_id}")
-        return self.put_delivery({**existing, **updates, "delivery_id": delivery_id})
+        merged = _validate_delivery({**existing, **updates, "delivery_id": delivery_id})
+        self._put_item_checked(
+            self._delivery,
+            merged,
+            condition=self._attr_exists("delivery_id") & self._attr_eq("status", str(existing.get("status", ""))),
+            conflict_message=f"Delivery {delivery_id} was modified concurrently; please retry.",
+        )
+        return merged
 
     # Notifications
     def put_notification(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -817,11 +1033,11 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         return record
 
     def list_notifications_by_order(self, order_id: str) -> list[dict[str, Any]]:
-        resp = self._notifications.query(
+        return self._query_all(
+            self._notifications,
             KeyConditionExpression=self._key_eq("order_id", str(order_id)),
             ScanIndexForward=False,
         )
-        return [from_dynamodb_safe(i) for i in resp.get("Items", [])]
 
     def list_notifications_by_role(self, recipient_role: str) -> list[dict[str, Any]]:
         return self._query_index(
@@ -831,10 +1047,45 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             forward=False,
         )
 
+    def list_all_menu_items(self) -> list[dict[str, Any]]:
+        """Query both cuisine origins via gsi_origin_category (zero table Scan)."""
+        indian = self.list_menu_by_origin("INDIAN")
+        intl = self.list_menu_by_origin("INTERNATIONAL")
+        return indian + intl
 
-def create_store(backend: str | None = None) -> FoodDeliveryStore:
-    """Factory selecting mock (default, Rs. 0) or live Boto3 DynamoDB adapter."""
-    resolved = (backend or os.getenv("DATA_BACKEND") or "mock").strip().lower()
+
+class DynamoDBTableMissingError(DynamoDBError):
+    """Raised during startup validation when one or more required DynamoDB tables are missing."""
+
+
+REQUIRED_LOGICAL_TABLES: tuple[str, ...] = (
+    "users",
+    "restaurants",
+    "menus",
+    "orders",
+    "delivery",
+    "revoked_tokens",
+    "notifications",
+)
+
+
+def create_store(
+    backend: str | None = None,
+    *,
+    region_name: str | None = None,
+    table_prefix: str | None = None,
+    endpoint_url: str | None = None,
+) -> FoodDeliveryStore:
+    """Factory selecting mock (testing/local dev only) or live Boto3 DynamoDB adapter."""
+    resolved = (backend or os.getenv("DATA_BACKEND") or "dynamodb").strip().lower()
     if resolved == "dynamodb":
-        return Boto3DynamoDBStore()
-    return DynamoDBLocalMockStore()
+        return Boto3DynamoDBStore(
+            region_name=region_name,
+            table_prefix=table_prefix,
+            endpoint_url=endpoint_url,
+        )
+    if resolved == "mock":
+        return DynamoDBLocalMockStore()
+    raise DynamoDBError(
+        f"Unsupported DATA_BACKEND={resolved!r}. Use 'dynamodb' (production) or 'mock' (local dev/tests only)."
+    )

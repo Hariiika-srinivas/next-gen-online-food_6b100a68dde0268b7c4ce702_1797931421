@@ -19,10 +19,8 @@ class RestaurantService:
         restaurant = self.get_owned_restaurant(owner)
         if "name" in data and str(data["name"]).strip():
             new_name = str(data["name"]).strip()
-            existing = Restaurant.query.filter(
-                Restaurant.name == new_name, Restaurant.id != restaurant.id
-            ).first()
-            if existing:
+            existing = self.restaurants.get_by_name(new_name)
+            if existing and existing.id != restaurant.id:
                 raise ApiError("Another restaurant already uses this name", 409)
             restaurant.name = new_name
         if "cuisine" in data and str(data["cuisine"]).strip():
@@ -66,8 +64,8 @@ class RestaurantService:
         require_fields(data, ["name", "category", "price"])
         name = str(data["name"]).strip()
 
-        duplicate = MenuItem.query.filter_by(restaurant_id=restaurant.id, name=name).first()
-        if duplicate:
+        existing_menu = self.restaurants.get_menu_by_restaurant(restaurant.id)
+        if any(i.name.strip().lower() == name.lower() for i in existing_menu):
             raise ApiError("A menu item with this name already exists in your menu", 409)
 
         price = validate_non_negative_number(data["price"], "price")
@@ -114,7 +112,7 @@ class RestaurantService:
         )
         return self.restaurants.save(item)
 
-    def update_menu_item(self, owner: User, item_id: int, data: dict) -> MenuItem:
+    def update_menu_item(self, owner: User, item_id: str, data: dict) -> MenuItem:
         restaurant = self.get_owned_restaurant(owner)
         item = self.restaurants.get_menu_item(item_id)
         if not item:
@@ -124,12 +122,8 @@ class RestaurantService:
 
         if "name" in data and str(data["name"]).strip():
             new_name = str(data["name"]).strip()
-            duplicate = MenuItem.query.filter(
-                MenuItem.restaurant_id == restaurant.id,
-                MenuItem.name == new_name,
-                MenuItem.id != item.id,
-            ).first()
-            if duplicate:
+            existing_menu = self.restaurants.get_menu_by_restaurant(restaurant.id)
+            if any(i.id != item.id and i.name.strip().lower() == new_name.lower() for i in existing_menu):
                 raise ApiError("Another item on your menu already uses this name", 409)
             item.name = new_name
         if "category" in data and str(data["category"]).strip():
@@ -175,7 +169,7 @@ class RestaurantService:
             item.image_url = str(data["imageUrl"]).strip()
         return self.restaurants.save(item)
 
-    def delete_menu_item(self, owner: User, item_id: int) -> None:
+    def delete_menu_item(self, owner: User, item_id: str) -> None:
         restaurant = self.get_owned_restaurant(owner)
         item = self.restaurants.get_menu_item(item_id)
         if not item:

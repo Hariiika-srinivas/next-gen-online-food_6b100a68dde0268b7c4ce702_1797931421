@@ -25,7 +25,7 @@ import { CartDrawer } from '../components/CartDrawer';
 import { FoodCard } from '../components/FoodCard';
 import { OrderTimeline } from '../components/OrderTimeline';
 import { StatusText } from '../components/ui/StatusText';
-import type { MenuItem, OrderRecord, Restaurant } from '../types';
+import type { EntityId, MenuItem, OrderRecord, Restaurant } from '../types';
 
 type CustomerTab = 'browse' | 'orders' | 'profile';
 type BrowseMode = 'restaurants' | 'dishes';
@@ -86,7 +86,7 @@ export function CustomerDashboard() {
   const urlViewParam = searchParams.get('view');
   const urlRestaurantParam = searchParams.get('restaurant');
   const urlRestaurantId =
-    urlRestaurantParam && Number(urlRestaurantParam) > 0 ? Number(urlRestaurantParam) : null;
+    urlRestaurantParam && urlRestaurantParam.trim() ? urlRestaurantParam.trim() : null;
   const derivedView: BrowseMode =
     urlViewParam === 'dishes' || urlDiet !== 'all' || (urlCategory !== 'All' && urlCategory.length > 0)
       ? 'dishes'
@@ -247,7 +247,7 @@ export function CustomerDashboard() {
   );
 
   const loadRestaurantDetail = useCallback(
-    async (id: number) => {
+    async (id: EntityId) => {
       const reqId = ++detailReqIdRef.current;
       const cached = getCachedRestaurantDetail(id);
       if (cached) {

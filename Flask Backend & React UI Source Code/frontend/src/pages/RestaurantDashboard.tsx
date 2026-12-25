@@ -39,6 +39,7 @@ import type {
   AvailabilityWindow,
   CuisineOrigin,
   DayCode,
+  EntityId,
   MenuItem,
   OrderRecord,
   OrderStatus,
@@ -342,7 +343,7 @@ export function RestaurantDashboard() {
     }
   }
 
-  async function handleOrderStatus(orderId: number, status: OrderStatus) {
+  async function handleOrderStatus(orderId: EntityId, status: OrderStatus) {
     try {
       await apiClient.patch(`/restaurant/orders/${orderId}/status`, { status });
       showToast(`Order marked ${formatOrderStatus(status)}`, 'success');

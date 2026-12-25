@@ -1,45 +1,93 @@
-from app.extensions import db
-from app.models.user import utcnow
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.models.user import new_entity_id, utcnow_iso
 from app.utils.availability import evaluate_dish_availability, parse_availability_schedule
 
 
-class MenuItem(db.Model):
-    __tablename__ = "menu_items"
+@dataclass
+class MenuItem:
+    id: str = field(default_factory=lambda: new_entity_id("mnu"))
+    restaurant_id: str = ""
+    name: str = ""
+    category: str = "Mains"
+    cuisine: str = "Indian"
+    cuisine_origin: str = "INDIAN"
+    region: str = "North Indian"
+    spice_level: str = "Medium"
+    portion_info: str = "Serves 1"
+    tags: str = ""
+    is_trending: bool = False
+    description: str = ""
+    ingredients: str = ""
+    price: float = 0.0
+    image_url: str = ""
+    is_veg: bool = False
+    is_available: bool = True
+    availability_schedule: str = ""
+    prep_minutes: int = 20
+    created_at: str = field(default_factory=utcnow_iso)
+    updated_at: str = field(default_factory=utcnow_iso)
+    restaurant: Any = None
 
-    id = db.Column(db.Integer, primary_key=True)
-    restaurant_id = db.Column(
-        db.Integer,
-        db.ForeignKey("restaurants.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    name = db.Column(db.String(140), nullable=False)
-    category = db.Column(db.String(64), nullable=False, index=True)
-    cuisine = db.Column(db.String(80), nullable=False, default="Indian")
-    cuisine_origin = db.Column(db.String(24), nullable=False, default="INDIAN", index=True)
-    region = db.Column(db.String(64), nullable=False, default="North Indian", index=True)
-    spice_level = db.Column(db.String(24), nullable=False, default="Medium")
-    portion_info = db.Column(db.String(100), nullable=False, default="Serves 1")
-    tags = db.Column(db.String(200), nullable=False, default="")
-    is_trending = db.Column(db.Boolean, nullable=False, default=False)
-    description = db.Column(db.Text, nullable=False, default="")
-    ingredients = db.Column(db.Text, nullable=False, default="")
-    price = db.Column(db.Numeric(10, 2), nullable=False)
-    image_url = db.Column(db.String(400), nullable=False, default="")
-    is_veg = db.Column(db.Boolean, nullable=False, default=False)
-    is_available = db.Column(db.Boolean, nullable=False, default=True)
-    availability_schedule = db.Column(db.Text, nullable=False, default="")
-    prep_minutes = db.Column(db.Integer, nullable=False, default=20)
-    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
-    updated_at = db.Column(
-        db.DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
-    )
+    def to_item(self) -> dict:
+        return {
+            "restaurant_id": str(self.restaurant_id),
+            "food_item_id": str(self.id),
+            "name": self.name,
+            "category": self.category or "Mains",
+            "cuisine": self.cuisine or "Indian",
+            "cuisine_origin": (self.cuisine_origin or "INDIAN").upper(),
+            "region": self.region or "North Indian",
+            "spice_level": self.spice_level or "Medium",
+            "portion_info": self.portion_info or "Serves 1",
+            "tags": self.tags or "",
+            "is_trending": bool(self.is_trending),
+            "description": self.description or "",
+            "ingredients": self.ingredients or "",
+            "price": float(self.price),
+            "price_inr": float(self.price),
+            "image_url": self.image_url or "",
+            "is_veg": bool(self.is_veg),
+            "is_available": bool(self.is_available),
+            "availability_schedule": self.availability_schedule or "",
+            "prep_minutes": int(self.prep_minutes),
+            "created_at": self.created_at or utcnow_iso(),
+            "updated_at": utcnow_iso(),
+        }
 
-    __table_args__ = (
-        db.UniqueConstraint("restaurant_id", "name", name="uq_restaurant_menu_item_name"),
-    )
-
-    restaurant = db.relationship("Restaurant", back_populates="menu_items")
+    @classmethod
+    def from_item(cls, item: dict, restaurant: Any = None) -> "MenuItem":
+        raw_tags = item.get("tags", "")
+        if isinstance(raw_tags, list):
+            tags_str = ",".join(str(t).strip() for t in raw_tags if str(t).strip())
+        else:
+            tags_str = str(raw_tags or "")
+        raw_price = item.get("price") if item.get("price") is not None else item.get("price_inr", 0)
+        return cls(
+            id=str(item.get("food_item_id") or item.get("id") or ""),
+            restaurant_id=str(item.get("restaurant_id") or ""),
+            name=str(item.get("name") or ""),
+            category=str(item.get("category") or "Mains"),
+            cuisine=str(item.get("cuisine") or "Indian"),
+            cuisine_origin=str(item.get("cuisine_origin") or "INDIAN").upper(),
+            region=str(item.get("region") or "North Indian"),
+            spice_level=str(item.get("spice_level") or "Medium"),
+            portion_info=str(item.get("portion_info") or "Serves 1"),
+            tags=tags_str,
+            is_trending=bool(item.get("is_trending", False)),
+            description=str(item.get("description") or ""),
+            ingredients=str(item.get("ingredients") or ""),
+            price=float(raw_price),
+            image_url=str(item.get("image_url") or ""),
+            is_veg=bool(item.get("is_veg", False)),
+            is_available=bool(item.get("is_available", True)),
+            availability_schedule=str(item.get("availability_schedule") or ""),
+            prep_minutes=int(item.get("prep_minutes", 20)),
+            created_at=str(item.get("created_at") or ""),
+            updated_at=str(item.get("updated_at") or ""),
+            restaurant=restaurant,
+        )
 
     def to_dict(self) -> dict:
         schedule_windows = parse_availability_schedule(self.availability_schedule)

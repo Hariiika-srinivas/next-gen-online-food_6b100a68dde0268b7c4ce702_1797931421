@@ -8,8 +8,10 @@ def test_health_reports_backend_modes(client):
     assert res.status_code == 200
     body = res.get_json()
     assert body["status"] == "ok"
-    assert body["dataBackend"] in {"sqlite", "mock", "dynamodb"}
-    assert body["notificationBackend"] in {"mock", "sns"}
+    assert body["dataBackend"] == "mock"
+    assert body["database"] == "mock"
+    assert body["dynamodbConnected"] is False
+    assert body["notificationBackend"] == "mock"
     assert body["awsLive"] is False
 
 
@@ -163,3 +165,43 @@ def test_customer_can_cancel_placed_order_only_if_owner(client):
     # Cancelled order must not inflate restaurant revenue
     dash = client.get("/api/restaurant/dashboard", headers=auth_headers(rest_auth["token"])).get_json()
     assert dash["stats"]["totalRevenue"] == 0.0
+
+
+def test_sns_adapter_publishes_to_configured_topic_and_fails_fast_without_arn():
+    import pytest
+    import sys
+    from pathlib import Path
+
+    sns_dir = Path(__file__).resolve().parents[3] / "SNS Notification Integration Module"
+    if str(sns_dir) not in sys.path:
+        sys.path.insert(0, str(sns_dir))
+    from sns_service import Boto3SNSNotificationAdapter, create_notification_adapter
+
+    # Must never silently fall back to mock when backend='sns' and ARN is missing
+    with pytest.raises(ValueError):
+        create_notification_adapter(backend="sns", topic_arn="")
+
+    published = []
+
+    class _FakeSNSClient:
+        def publish(self, **kwargs):
+            published.append(kwargs)
+            return {"MessageId": "sns-msg-001"}
+
+    arn = "arn:aws:sns:ap-south-1:469785781793:nextgen-food-order-events"
+    adapter = Boto3SNSNotificationAdapter(topic_arn=arn, region_name="ap-south-1", client=_FakeSNSClient())
+    result = adapter.publish({
+        "orderId": "ord_test_1",
+        "orderNumber": "ORD-TEST-1",
+        "eventType": "ORDER_PLACED",
+        "recipientRole": "CUSTOMER",
+        "recipientId": "usr_1",
+        "subject": "Order ORD-TEST-1 Confirmed",
+        "message": "Your order has been placed.",
+    })
+    assert result["channel"] == "AWS_SNS"
+    assert result["simulated"] is False
+    assert result["messageId"] == "sns-msg-001"
+    assert published[0]["TopicArn"] == arn
+    assert published[0]["MessageStructure"] == "json"
+    assert published[0]["MessageAttributes"]["recipientRole"]["StringValue"] == "CUSTOMER"

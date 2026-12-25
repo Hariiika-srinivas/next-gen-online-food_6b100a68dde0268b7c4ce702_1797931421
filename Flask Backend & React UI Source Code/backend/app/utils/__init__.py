@@ -1,4 +1,4 @@
-﻿__all__ = [
+__all__ = [
     "ApiError",
     "current_user",
     "roles_required",
@@ -7,6 +7,7 @@
     "validate_password",
     "validate_positive_int",
     "validate_non_negative_number",
+    "validate_entity_id",
 ]
 
 
@@ -25,6 +26,7 @@ def __getattr__(name):
         "validate_password",
         "validate_positive_int",
         "validate_non_negative_number",
+        "validate_entity_id",
     }:
         from app.utils import validators
         return getattr(validators, name)

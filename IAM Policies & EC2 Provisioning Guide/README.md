@@ -15,25 +15,27 @@ You have already created this IAM role manually:
 
 ---
 
-## 2. Least-Privilege Policy Rationale (`delivery-ec2-app-policy.json`)
+## 2. Least-Privilege Policy Rationale (`FoodDeliveryEC2AppPolicy.json`)
+
+The original template (`delivery-ec2-app-policy.json`) is preserved untouched. The reviewed customer-managed policy file is **`FoodDeliveryEC2AppPolicy.json`** (scoped to AWS Account **`469785781793`**, Region **`ap-south-1`**). Note: `delivery-ec2-app-policy-final.json` was not present in the repository.
 
 | Statement Sid | Actions | Resource Scope | Why Required |
 |---|---|---|---|
-| `DynamoDBAppTablesExactLeastPrivilege` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `DescribeTable` | Exact 7 `nextgen_food_*` table ARNs + their `/index/*` ARNs (no wildcard table names) | Item CRUD, GSI `Query` lookups, and startup table verification in `dynamodb_adapter.py`. **No `Scan`, no `BatchGetItem`, no `DeleteTable`.** |
-| `SNSPublishOrderEventsTopicOnly` | `sns:Publish` | `arn:aws:sns:ap-south-1:<AWS_ACCOUNT_ID>:nextgen-food-order-events` | Publish order confirmation and status updates via `sns_service.py`. |
+| `DynamoDBAppTablesLeastPrivilege` | `GetItem`, `PutItem`, `DeleteItem`, `Query`, `DescribeTable` | Exact 7 `nextgen_food_*` table ARNs + `/index/*` on the 6 GSI-enabled tables (`revoked_tokens` has no GSIs) | Item CRUD, GSI `Query` lookups, and table verification in `dynamodb_adapter.py`. **No `Scan`, `BatchGetItem`, `BatchWriteItem`, `CreateTable`, `DeleteTable`, or `UpdateItem`.** |
+| `SNSPublishOrderEventsTopicOnly` | `sns:Publish` | `arn:aws:sns:ap-south-1:469785781793:nextgen-food-order-events` | Publish order confirmation and status updates via `sns_service.py`. **Note:** Topic currently has **0 subscriptions** — no email/SMS is delivered until a subscriber confirms. |
 
 No AWS access keys (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`) are stored in code or on EC2. Boto3 retrieves short-lived credentials automatically from IMDSv2 via `FoodDeliveryEC2Role`.
 
 ---
 
-## 3. Attach Policy to `FoodDeliveryEC2Role` (AWS Console — Recommended)
+## 3. Attach Managed Policy `FoodDeliveryEC2AppPolicy` to `FoodDeliveryEC2Role` (AWS Console)
 
-1. Open **AWS Console → IAM → Roles → `FoodDeliveryEC2Role`**.
-2. Go to the **Permissions** tab → **Add permissions** → **Create inline policy**.
-3. Switch to the **JSON** tab and paste the contents of `delivery-ec2-app-policy.json`.
-4. Replace every `<AWS_ACCOUNT_ID>` with your 12-digit AWS Account ID (visible in the top-right account menu).
-5. Confirm region is **`ap-south-1`** (if you use a different region, update `ap-south-1` consistently in both the policy and `AWS_REGION`).
-6. Name the inline policy **`NextGenFoodLeastPrivilegePolicy`** and click **Create policy**.
+1. Open **AWS Console → IAM → Policies → Create policy**.
+2. Switch to the **JSON** tab and paste the contents of **`FoodDeliveryEC2AppPolicy.json`** (verified for Account `469785781793`, Region `ap-south-1`).
+3. Click **Next**, name the policy **`FoodDeliveryEC2AppPolicy`**, and click **Create policy**.
+4. Open **IAM → Roles → `FoodDeliveryEC2Role`** → **Permissions** tab → **Add permissions** → **Attach policies**.
+5. Select **`FoodDeliveryEC2AppPolicy`** and click **Add permissions**.
+6. Do **NOT** attach `AdministratorAccess`, `AmazonDynamoDBFullAccess`, or `AmazonSNSFullAccess`.
 
 ### Optional AWS CLI Verification / Instance Profile Check
 If you created `FoodDeliveryEC2Role` in the **AWS IAM Console**, AWS automatically created an instance profile with the same name (`FoodDeliveryEC2Role`). Verify with:

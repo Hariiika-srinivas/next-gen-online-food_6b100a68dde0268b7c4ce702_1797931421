@@ -8,6 +8,8 @@ User=ubuntu
 Group=www-data
 WorkingDirectory=/opt/nextgen-food/Flask Backend & React UI Source Code/backend
 EnvironmentFile=/opt/nextgen-food/Flask Backend & React UI Source Code/backend/.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/nextgen-food/venv/bin/gunicorn -c "/opt/nextgen-food/Deployed Production App on AWS EC2/gunicorn.conf.py" "run:app"
 ExecReload=/bin/kill -s HUP $MAINPID
 Restart=on-failure

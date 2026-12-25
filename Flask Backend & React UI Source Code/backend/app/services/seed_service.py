@@ -3,7 +3,6 @@ from decimal import Decimal
 
 from flask import current_app, has_app_context
 
-from app.extensions import db
 from app.models import (
     Delivery,
     DeliveryStatus,
@@ -15,7 +14,13 @@ from app.models import (
     User,
     UserRole,
 )
-from app.models.user import utcnow
+from app.models.user import utcnow_iso
+from app.repositories import (
+    DeliveryRepository,
+    OrderRepository,
+    RestaurantRepository,
+    UserRepository,
+)
 
 
 RESTAURANT_SEED_DATA = [
@@ -422,8 +427,13 @@ def seed_demo_data() -> dict:
     demo_password = (configured_password or env_password or "DemoPass@2026").strip()
     created_counts = {"users": 0, "restaurants": 0, "menu_items": 0, "updated_items": 0, "orders": 0}
 
+    user_repo = UserRepository()
+    restaurant_repo = RestaurantRepository()
+    order_repo = OrderRepository()
+    delivery_repo = DeliveryRepository()
+
     def get_or_create_user(full_name: str, email: str, role: str, phone: str, address: str) -> User:
-        user = User.query.filter_by(email=email).first()
+        user = user_repo.get_by_email(email)
         if user:
             return user
         user = User(
@@ -435,10 +445,9 @@ def seed_demo_data() -> dict:
             is_demo=True,
         )
         user.set_password(demo_password)
-        db.session.add(user)
-        db.session.flush()
+        saved = user_repo.save(user)
         created_counts["users"] += 1
-        return user
+        return saved
 
     customer = get_or_create_user(
         "Aarav Sharma (Demo)",
@@ -483,32 +492,41 @@ def seed_demo_data() -> dict:
             o_phone,
             entry["address"],
         )
-        rest = Restaurant.query.filter_by(name=entry["name"]).first()
+        rest_id = f"rst_{entry['key']}"
+        rest = restaurant_repo.get_by_id(rest_id, include_menu=False) or restaurant_repo.get_by_owner(
+            owner.id, include_menu=False
+        )
         if not rest:
-            rest = Restaurant(
-                owner_id=owner.id,
-                name=entry["name"],
-                cuisine=entry["cuisine"],
-                cuisine_origin=entry["cuisine_origin"],
-                region=entry["region"],
-                country_or_state=entry["country_or_state"],
-                description=entry["description"],
-                address=entry["address"],
-                phone=entry["phone"],
-                image_url=entry["image_url"],
-                rating=entry["rating"],
-                delivery_time_mins=entry["delivery_time_mins"],
-                is_open=True,
+            rest = restaurant_repo.save(
+                Restaurant(
+                    id=rest_id,
+                    owner_id=owner.id,
+                    name=entry["name"],
+                    cuisine=entry["cuisine"],
+                    cuisine_origin=entry["cuisine_origin"],
+                    region=entry["region"],
+                    country_or_state=entry["country_or_state"],
+                    description=entry["description"],
+                    address=entry["address"],
+                    phone=entry["phone"],
+                    image_url=entry["image_url"],
+                    rating=entry["rating"],
+                    delivery_time_mins=entry["delivery_time_mins"],
+                    is_open=True,
+                )
             )
-            db.session.add(rest)
-            db.session.flush()
             created_counts["restaurants"] += 1
         elif owner.is_demo and rest.image_url != entry["image_url"]:
             rest.image_url = entry["image_url"]
+            rest = restaurant_repo.save(rest)
         rest_by_key[entry["key"]] = rest
 
     items_by_name: dict[str, MenuItem] = {}
-    for (
+    existing_menus_cache: dict[str, list[MenuItem]] = {
+        key: restaurant_repo.get_menu_by_restaurant(rest.id)
+        for key, rest in rest_by_key.items()
+    }
+    for idx, (
         rest_key,
         name,
         category,
@@ -525,33 +543,39 @@ def seed_demo_data() -> dict:
         image_url,
         is_veg,
         prep_mins,
-    ) in MENU_SEED_DATA:
+    ) in enumerate(MENU_SEED_DATA, start=1):
         rest = rest_by_key[rest_key]
         default_sched = _default_schedule_for_item(name, category, tags)
-        existing = MenuItem.query.filter_by(restaurant_id=rest.id, name=name).first()
+        existing = next(
+            (i for i in existing_menus_cache[rest_key] if i.name.strip().lower() == name.lower()),
+            None,
+        )
         if not existing:
-            existing = MenuItem(
-                restaurant_id=rest.id,
-                name=name,
-                category=category,
-                cuisine=cuisine,
-                cuisine_origin=origin,
-                region=region,
-                spice_level=spice_level,
-                portion_info=portion_info,
-                tags=tags,
-                is_trending=is_trending,
-                description=desc,
-                ingredients=ingredients,
-                price=price,
-                image_url=image_url,
-                is_veg=is_veg,
-                is_available=True,
-                availability_schedule=default_sched,
-                prep_minutes=prep_mins,
+            saved_item = restaurant_repo.save(
+                MenuItem(
+                    id=f"mnu_{idx:03d}",
+                    restaurant_id=rest.id,
+                    name=name,
+                    category=category,
+                    cuisine=cuisine,
+                    cuisine_origin=origin,
+                    region=region,
+                    spice_level=spice_level,
+                    portion_info=portion_info,
+                    tags=tags,
+                    is_trending=is_trending,
+                    description=desc,
+                    ingredients=ingredients,
+                    price=float(price),
+                    image_url=image_url,
+                    is_veg=is_veg,
+                    is_available=True,
+                    availability_schedule=default_sched,
+                    prep_minutes=prep_mins,
+                )
             )
-            db.session.add(existing)
-            db.session.flush()
+            existing_menus_cache[rest_key].append(saved_item)
+            existing = saved_item
             created_counts["menu_items"] += 1
         else:
             changed = False
@@ -572,8 +596,13 @@ def seed_demo_data() -> dict:
                 existing.availability_schedule = default_sched
                 changed = True
             if changed:
+                existing = restaurant_repo.save(existing)
                 created_counts["updated_items"] += 1
         items_by_name[name] = existing
+
+    existing_order_numbers = {
+        o.order_number for o in order_repo.list_by_customer(customer.id)
+    }
 
     def get_or_create_order(
         order_number: str,
@@ -583,7 +612,7 @@ def seed_demo_data() -> dict:
         status: str,
         assign_partner: bool = False,
     ) -> None:
-        if Order.query.filter_by(order_number=order_number).first():
+        if order_number in existing_order_numbers:
             return
         rest = rest_by_key[rest_key]
         menu_item = items_by_name[item_name]
@@ -592,46 +621,55 @@ def seed_demo_data() -> dict:
         tax = (subtotal * Decimal("0.05")).quantize(Decimal("0.01"))
         total = subtotal + fee + tax
 
-        order = Order(
-            order_number=order_number,
-            customer_id=customer.id,
-            restaurant_id=rest.id,
-            status=status,
-            payment_method="COD",
-            delivery_address=customer.address,
-            contact_phone=customer.phone,
-            notes="Sample demo order for Milestone 1 evaluation.",
-            subtotal=subtotal,
-            delivery_fee=fee,
-            tax=tax,
-            total=total,
-            items=[
-                OrderItem(
-                    menu_item_id=menu_item.id,
-                    item_name=menu_item.name,
-                    unit_price=menu_item.price,
-                    quantity=qty,
-                    line_total=subtotal,
-                )
-            ],
-        )
-        db.session.add(order)
-        db.session.flush()
-
-        if assign_partner:
-            delivery = Delivery(
-                order_id=order.id,
-                partner_id=partner.id,
-                status=(
-                    DeliveryStatus.DELIVERED.value
-                    if status == OrderStatus.DELIVERED.value
-                    else DeliveryStatus.ASSIGNED.value
-                ),
-                pickup_address=rest.address,
-                dropoff_address=customer.address,
-                delivered_at=utcnow() if status == OrderStatus.DELIVERED.value else None,
+        saved_order = order_repo.save(
+            Order(
+                id=f"ord_{order_number.lower().replace('-', '_')}",
+                order_number=order_number,
+                customer_id=customer.id,
+                customer_name=customer.full_name,
+                restaurant_id=rest.id,
+                restaurant_name=rest.name,
+                restaurant_address=rest.address,
+                status=status,
+                payment_method="COD",
+                delivery_address=customer.address,
+                contact_phone=customer.phone,
+                notes="Sample demo order for SkillWallet evaluation.",
+                subtotal=float(subtotal),
+                delivery_fee=float(fee),
+                tax=float(tax),
+                total=float(total),
+                items=[
+                    OrderItem(
+                        menu_item_id=menu_item.id,
+                        item_name=menu_item.name,
+                        unit_price=float(menu_item.price),
+                        quantity=qty,
+                        line_total=float(subtotal),
+                        image_url=menu_item.image_url,
+                    )
+                ],
             )
-            db.session.add(delivery)
+        )
+        if assign_partner:
+            delivery_repo.save(
+                Delivery(
+                    id=f"dlv_{order_number.lower().replace('-', '_')}",
+                    order_id=saved_order.id,
+                    partner_id=partner.id,
+                    partner_name=partner.full_name,
+                    partner_phone=partner.phone,
+                    status=(
+                        DeliveryStatus.DELIVERED.value
+                        if status == OrderStatus.DELIVERED.value
+                        else DeliveryStatus.ASSIGNED.value
+                    ),
+                    pickup_address=rest.address,
+                    dropoff_address=customer.address,
+                    delivered_at=utcnow_iso() if status == OrderStatus.DELIVERED.value else None,
+                )
+            )
+        existing_order_numbers.add(order_number)
         created_counts["orders"] += 1
 
     get_or_create_order("ORD-DEMO01", "punjab_dhaba", "Butter Chicken", 1, OrderStatus.PLACED.value)
@@ -647,5 +685,4 @@ def seed_demo_data() -> dict:
     get_or_create_order("ORD-DEMO04", "bangalore_darshini", "Masala Dosa", 2, OrderStatus.ACCEPTED.value)
     get_or_create_order("ORD-DEMO05", "hyderabad_biryani", "Hyderabadi Biryani", 1, OrderStatus.READY_FOR_PICKUP.value)
 
-    db.session.commit()
     return created_counts

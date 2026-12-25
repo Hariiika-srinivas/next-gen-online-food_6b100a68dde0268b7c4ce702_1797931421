@@ -1,6 +1,6 @@
 """Catalogue image uniqueness, cuisine ratio, and description integrity tests."""
 
-from app.models import MenuItem, Restaurant
+from app.repositories import RestaurantRepository
 from app.services.catalog_validator import validate_catalog
 from app.services.seed_service import seed_demo_data
 
@@ -8,8 +8,9 @@ from app.services.seed_service import seed_demo_data
 def test_seeded_catalog_has_unique_images_and_descriptions(app):
     with app.app_context():
         seed_demo_data()
-        items = [item.to_dict() for item in MenuItem.query.order_by(MenuItem.id.asc()).all()]
-        restaurants = [r.to_dict(include_menu=False) for r in Restaurant.query.order_by(Restaurant.id.asc()).all()]
+        repo = RestaurantRepository()
+        items = [item.to_dict() for item in repo.list_all_menu_items()]
+        restaurants = [r.to_dict(include_menu=False) for r in repo.list_raw_restaurants()]
 
     report = validate_catalog(items, restaurants)
 

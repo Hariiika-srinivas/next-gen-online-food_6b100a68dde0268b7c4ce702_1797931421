@@ -23,6 +23,7 @@ def dashboard():
         "assignments": [
             {**delivery.to_dict(), "order": delivery.order.to_dict()}
             for delivery in assignments
+            if delivery.order is not None
         ],
     }), 200
 
@@ -34,22 +35,31 @@ def list_available():
     return jsonify({"orders": [order.to_dict() for order in orders]}), 200
 
 
-@delivery_bp.post("/orders/<int:order_id>/accept")
+@delivery_bp.post("/orders/<string:order_id>/accept")
 @roles_required(UserRole.DELIVERY_PARTNER)
-def accept_order(order_id: int):
+def accept_order(order_id: str):
     delivery = delivery_service.accept_order(current_user(), order_id)
-    return jsonify({"delivery": delivery.to_dict(), "order": delivery.order.to_dict()}), 201
+    return jsonify({
+        "delivery": delivery.to_dict(),
+        "order": delivery.order.to_dict() if delivery.order else None,
+    }), 201
 
 
-@delivery_bp.patch("/assignments/<int:delivery_id>/pickup")
+@delivery_bp.patch("/assignments/<string:delivery_id>/pickup")
 @roles_required(UserRole.DELIVERY_PARTNER)
-def mark_picked_up(delivery_id: int):
+def mark_picked_up(delivery_id: str):
     delivery = delivery_service.mark_picked_up(current_user(), delivery_id)
-    return jsonify({"delivery": delivery.to_dict(), "order": delivery.order.to_dict()}), 200
+    return jsonify({
+        "delivery": delivery.to_dict(),
+        "order": delivery.order.to_dict() if delivery.order else None,
+    }), 200
 
 
-@delivery_bp.patch("/assignments/<int:delivery_id>/deliver")
+@delivery_bp.patch("/assignments/<string:delivery_id>/deliver")
 @roles_required(UserRole.DELIVERY_PARTNER)
-def mark_delivered(delivery_id: int):
+def mark_delivered(delivery_id: str):
     delivery = delivery_service.mark_delivered(current_user(), delivery_id)
-    return jsonify({"delivery": delivery.to_dict(), "order": delivery.order.to_dict()}), 200
+    return jsonify({
+        "delivery": delivery.to_dict(),
+        "order": delivery.order.to_dict() if delivery.order else None,
+    }), 200

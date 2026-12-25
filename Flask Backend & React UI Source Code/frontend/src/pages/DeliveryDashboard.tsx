@@ -22,7 +22,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { StatusText } from '../components/ui/StatusText';
 import { DELIVERY_PAYOUT_INR, formatINR } from '../utils/currency';
-import type { DeliveryAssignment, DeliveryStats, OrderRecord } from '../types';
+import type { DeliveryAssignment, DeliveryStats, EntityId, OrderRecord } from '../types';
 
 type DelSection = 'overview' | 'available' | 'active' | 'completed';
 
@@ -59,7 +59,7 @@ export function DeliveryDashboard() {
     void loadDashboard();
   }, [loadDashboard]);
 
-  async function handleAccept(orderId: number) {
+  async function handleAccept(orderId: EntityId) {
     try {
       await apiClient.post(`/delivery/orders/${orderId}/accept`);
       showToast('Delivery assignment accepted', 'success');
@@ -70,7 +70,7 @@ export function DeliveryDashboard() {
     }
   }
 
-  async function handlePickup(deliveryId: number) {
+  async function handlePickup(deliveryId: EntityId) {
     try {
       await apiClient.patch(`/delivery/assignments/${deliveryId}/pickup`);
       showToast('Marked as picked up', 'success');
@@ -80,7 +80,7 @@ export function DeliveryDashboard() {
     }
   }
 
-  async function handleDeliver(deliveryId: number) {
+  async function handleDeliver(deliveryId: EntityId) {
     try {
       await apiClient.patch(`/delivery/assignments/${deliveryId}/deliver`);
       showToast('Order marked delivered', 'success');

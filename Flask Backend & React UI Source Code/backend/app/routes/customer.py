@@ -1,6 +1,6 @@
 from flask import Blueprint, jsonify, request
 
-from app.models import MenuItem, Restaurant, UserRole
+from app.models import UserRole
 from app.repositories import OrderRepository, RestaurantRepository
 from app.utils import ApiError, current_user, roles_required
 
@@ -34,8 +34,8 @@ def list_restaurants():
     return jsonify({"restaurants": [r.to_dict(include_menu=False) for r in restaurants]}), 200
 
 
-@customer_bp.get("/restaurants/<int:restaurant_id>")
-def get_restaurant(restaurant_id: int):
+@customer_bp.get("/restaurants/<string:restaurant_id>")
+def get_restaurant(restaurant_id: str):
     restaurant = restaurant_repo.get_by_id(restaurant_id)
     if not restaurant:
         raise ApiError("Restaurant not found", 404)
@@ -60,8 +60,8 @@ def list_menu_items():
 
 @customer_bp.get("/catalog-stats")
 def catalog_stats():
-    available_items = MenuItem.query.filter_by(is_available=True).all()
-    restaurants = Restaurant.query.all()
+    available_items = [i for i in restaurant_repo.list_all_menu_items() if i.is_available]
+    restaurants = restaurant_repo.list_raw_restaurants()
     total_dishes = len(available_items)
     indian_dishes = sum(1 for i in available_items if (i.cuisine_origin or "INDIAN").upper() == "INDIAN")
     intl_dishes = total_dishes - indian_dishes
@@ -102,7 +102,7 @@ def catalog_stats():
 def catalog_validation():
     from app.services.catalog_validator import validate_catalog
 
-    items = [item.to_dict() for item in MenuItem.query.order_by(MenuItem.id.asc()).all()]
+    items = [item.to_dict() for item in restaurant_repo.list_all_menu_items()]
     return jsonify(validate_catalog(items)), 200
 
 
