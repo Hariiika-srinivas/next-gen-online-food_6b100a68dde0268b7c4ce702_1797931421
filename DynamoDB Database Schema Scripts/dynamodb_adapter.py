@@ -661,6 +661,17 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         self._orders = self._ddb.Table(f"{self.table_prefix}orders")
         self._delivery = self._ddb.Table(f"{self.table_prefix}delivery")
         self._notifications = self._ddb.Table(f"{self.table_prefix}notifications")
+        self._table_schemas: dict[str, dict[str, Any]] = {}
+
+    def _import_table_definitions(self):
+        try:
+            import table_definitions as td  # type: ignore
+        except ImportError:
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            import table_definitions as td  # type: ignore
+        return td
 
     def _get_client(self) -> Any:
         if self._explicit_client is not None:
@@ -674,6 +685,164 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         if self.endpoint_url is not None:
             kwargs["endpoint_url"] = self.endpoint_url
         return boto3.client("dynamodb", **kwargs)
+
+    def _get_optional_client(self) -> Any | None:
+        if self._explicit_client is not None:
+            return self._explicit_client
+        meta_client = getattr(getattr(self._ddb, "meta", None), "client", None)
+        if meta_client is not None:
+            return meta_client
+        try:
+            return self._get_client()
+        except ImportError:
+            return None
+
+    @staticmethod
+    def _default_key_info(logical_name: str) -> dict[str, Any]:
+        return {
+            "logical_name": logical_name,
+            "hash_key": None,
+            "range_key": None,
+            "requires_none_attr": False,
+            "gsis": {},
+        }
+
+    def _get_table_schema(self, logical_name: str) -> dict[str, Any]:
+        cached = self._table_schemas.get(logical_name)
+        if cached is not None:
+            return cached
+        client = self._get_optional_client()
+        if client is None:
+            info = self._default_key_info(logical_name)
+            self._table_schemas[logical_name] = info
+            return info
+        table_name = f"{self.table_prefix}{logical_name}"
+        try:
+            desc = client.describe_table(TableName=table_name)
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            raise DynamoDBError(
+                f"Failed to inspect DynamoDB table schema for '{table_name}' "
+                f"in region '{self.region_name}': {code or type(exc).__name__}: {exc}"
+            ) from exc
+        live_table = (desc.get("Table", {}) or {})
+        if "KeySchema" not in live_table:
+            info = self._default_key_info(logical_name)
+        else:
+            td = self._import_table_definitions()
+            info = td.extract_table_key_info(live_table)
+            info["logical_name"] = logical_name
+        self._table_schemas[logical_name] = info
+        return info
+
+    @staticmethod
+    def _strip_compat_key(item: dict[str, Any] | None) -> dict[str, Any] | None:
+        if item is None:
+            return None
+        if "None" not in item:
+            return item
+        return {k: v for k, v in item.items() if k != "None"}
+
+    @classmethod
+    def _strip_compat_keys(cls, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {k: v for k, v in item.items() if k != "None"} if "None" in item else item
+            for item in items
+        ]
+
+    def _prepare_item_for_write(
+        self,
+        logical_name: str,
+        record: dict[str, Any],
+        *,
+        existing_raw: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        td = self._import_table_definitions()
+        compat_attr = td.COMPAT_SORT_KEY_ATTR
+        compat_val = td.COMPAT_SORT_KEY_VALUE
+        schema = self._get_table_schema(logical_name)
+        prepared = dict(record)
+
+        if schema.get("requires_none_attr"):
+            existing_sk = (existing_raw or {}).get(compat_attr)
+            record_sk = prepared.get(compat_attr)
+            if isinstance(existing_sk, str) and existing_sk.strip():
+                prepared[compat_attr] = existing_sk
+            elif isinstance(record_sk, str) and record_sk.strip():
+                prepared[compat_attr] = record_sk
+            else:
+                prepared[compat_attr] = compat_val
+
+        range_key = schema.get("range_key")
+        if range_key and range_key != compat_attr:
+            val = prepared.get(range_key)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                raise DynamoDBError(
+                    f"Missing required sort key '{range_key}' for table '{self.table_prefix}{logical_name}'"
+                )
+
+        return to_dynamodb_safe(prepared)
+
+    def _build_pk_key(
+        self,
+        logical_name: str,
+        pk_name: str,
+        pk_val: str,
+        *,
+        sort_key_name: str | None = None,
+        sort_key_val: Any | None = None,
+        existing_raw: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        td = self._import_table_definitions()
+        compat_attr = td.COMPAT_SORT_KEY_ATTR
+        compat_val = td.COMPAT_SORT_KEY_VALUE
+        schema = self._get_table_schema(logical_name)
+        key: dict[str, Any] = {pk_name: pk_val}
+        if sort_key_name is not None:
+            key[sort_key_name] = sort_key_val
+        elif schema.get("range_key") == compat_attr:
+            existing_sk = (existing_raw or {}).get(compat_attr)
+            if isinstance(existing_sk, str) and existing_sk.strip():
+                key[compat_attr] = existing_sk
+            else:
+                key[compat_attr] = compat_val
+        return key
+
+    def _get_raw_by_pk(
+        self,
+        logical_name: str,
+        table: Any,
+        pk_name: str,
+        pk_val: str,
+    ) -> dict[str, Any] | None:
+        td = self._import_table_definitions()
+        compat_attr = td.COMPAT_SORT_KEY_ATTR
+        schema = self._get_table_schema(logical_name)
+        key = self._build_pk_key(logical_name, pk_name, pk_val)
+        item = table.get_item(Key=key).get("Item")
+        if item:
+            return from_dynamodb_safe(item)
+        if schema.get("range_key") == compat_attr:
+            # Partition-key Query fallback (zero Scan) to find pre-existing records
+            # stored under any legacy non-empty string value in literal key 'None'.
+            resp = table.query(
+                KeyConditionExpression=self._key_eq(pk_name, pk_val),
+                Limit=5,
+            )
+            for row in resp.get("Items", []):
+                decoded = from_dynamodb_safe(row)
+                if str(decoded.get(pk_name) or "") == str(pk_val):
+                    return decoded
+        return None
+
+    def _get_by_pk(
+        self,
+        logical_name: str,
+        table: Any,
+        pk_name: str,
+        pk_val: str,
+    ) -> dict[str, Any] | None:
+        return self._strip_compat_key(self._get_raw_by_pk(logical_name, table, pk_name, pk_val))
 
     @staticmethod
     def _key_eq(attr: str, val: Any):
@@ -704,21 +873,15 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         )
 
     def _load_expected_table_definitions(self) -> dict[str, dict[str, Any]]:
-        try:
-            from table_definitions import get_table_definition_map  # type: ignore
-        except ImportError:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            if script_dir not in sys.path:
-                sys.path.insert(0, script_dir)
-            from table_definitions import get_table_definition_map  # type: ignore
-        return get_table_definition_map(prefix=self.table_prefix)
+        td = self._import_table_definitions()
+        return td.get_compatibility_table_definition_map(prefix=self.table_prefix)
 
     def verify_tables(self) -> dict[str, Any]:
-        """Confirm all 7 required tables exist, are accessible, and match canonical schema.
+        """Confirm all 7 required tables exist, are accessible, and match live compatibility schemas.
 
         Uses DescribeTable only. NEVER creates, modifies, or deletes tables.
         """
-        from table_definitions import compare_live_schema  # type: ignore
+        td = self._import_table_definitions()
 
         client = self._get_client()
         expected_defs = self._load_expected_table_definitions()
@@ -726,9 +889,10 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         missing: list[str] = []
         mismatched: list[str] = []
         schema_mismatches: dict[str, list[str]] = {}
+        compatibility_notes: dict[str, list[str]] = {}
         errors: dict[str, str] = {}
 
-        for table_name in self._table_names:
+        for logical_name, table_name in zip(REQUIRED_LOGICAL_TABLES, self._table_names):
             try:
                 desc = client.describe_table(TableName=table_name)
                 live_table = (desc.get("Table", {}) or {})
@@ -737,8 +901,14 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
                     missing.append(table_name)
                     errors[table_name] = f"Table status is {status}"
                     continue
+                if "KeySchema" in live_table:
+                    info = td.extract_table_key_info(live_table)
+                    info["logical_name"] = logical_name
+                    self._table_schemas[logical_name] = info
                 expected = expected_defs.get(table_name)
-                drift = compare_live_schema(expected, live_table) if expected else []
+                drift, notes = td.compare_compatibility_schema(expected, live_table) if expected else ([], [])
+                if notes:
+                    compatibility_notes[table_name] = notes
                 if drift:
                     mismatched.append(table_name)
                     schema_mismatches[table_name] = drift
@@ -765,6 +935,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             err.tables_missing = missing  # type: ignore[attr-defined]
             err.tables_mismatched = mismatched  # type: ignore[attr-defined]
             err.schema_mismatches = schema_mismatches  # type: ignore[attr-defined]
+            err.compatibility_notes = compatibility_notes  # type: ignore[attr-defined]
             raise err
 
         if mismatched:
@@ -777,12 +948,14 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             err.tables_missing = missing  # type: ignore[attr-defined]
             err.tables_mismatched = mismatched  # type: ignore[attr-defined]
             err.schema_mismatches = schema_mismatches  # type: ignore[attr-defined]
+            err.compatibility_notes = compatibility_notes  # type: ignore[attr-defined]
             raise err
 
         return {
             "status": "connected",
             "liveAws": True,
             "dynamodbConnected": True,
+            "schemaMode": "compatibility" if compatibility_notes else "canonical",
             "region": self.region_name,
             "tablePrefix": self.table_prefix,
             "endpointMode": "custom" if self.endpoint_url else "aws-default",
@@ -790,6 +963,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             "tablesMissing": missing,
             "tablesMismatched": mismatched,
             "schemaMismatches": schema_mismatches,
+            "compatibilityNotes": compatibility_notes,
             "errors": errors,
         }
 
@@ -807,6 +981,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
                 "tablesMissing": list(getattr(exc, "tables_missing", [])),
                 "tablesMismatched": list(getattr(exc, "tables_mismatched", [])),
                 "schemaMismatches": dict(getattr(exc, "schema_mismatches", {})),
+                "compatibilityNotes": dict(getattr(exc, "compatibility_notes", {})),
                 "error": str(exc),
             }
         except Exception as exc:
@@ -820,47 +995,58 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
                 "tablesMissing": [],
                 "tablesMismatched": [],
                 "schemaMismatches": {},
+                "compatibilityNotes": {},
                 "error": str(exc),
             }
 
     # Users
     def put_user(self, item: dict[str, Any]) -> dict[str, Any]:
         record = _validate_user(item)
-        existing = self.get_user_by_email(record["email"])
-        if existing and existing["user_id"] != record["user_id"]:
+        existing_email = self.get_user_by_email(record["email"])
+        if existing_email and existing_email["user_id"] != record["user_id"]:
             raise DuplicateRecordError(f"User email already exists: {record['email']}")
-        self._users.put_item(Item=to_dynamodb_safe(record))
-        return record
+        existing_raw = self._get_raw_by_pk("users", self._users, "user_id", record["user_id"])
+        write_item = self._prepare_item_for_write("users", record, existing_raw=existing_raw)
+        self._users.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
-        item = self._users.get_item(Key={"user_id": user_id}).get("Item")
-        return from_dynamodb_safe(item) if item else None
+        return self._get_by_pk("users", self._users, "user_id", user_id)
 
     def get_user_by_email(self, email: str) -> dict[str, Any] | None:
         items = self._query_index(
             self._users, "gsi_email", self._key_eq("email", email.strip().lower())
         )
-        return items[0] if items else None
+        return self._strip_compat_key(items[0]) if items else None
 
     def list_users_by_role(self, role: str) -> list[dict[str, Any]]:
-        return self._query_index(
-            self._users, "gsi_role", self._key_eq("role", role.strip().upper())
+        return self._strip_compat_keys(
+            self._query_index(self._users, "gsi_role", self._key_eq("role", role.strip().upper()))
         )
 
     def update_user(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        existing = self.get_user(user_id)
-        if not existing:
+        existing_raw = self._get_raw_by_pk("users", self._users, "user_id", user_id)
+        if not existing_raw:
             raise DynamoDBError(f"User not found: {user_id}")
-        return self.put_user({**existing, **updates, "user_id": user_id})
+        merged = {**existing_raw, **updates, "user_id": user_id}
+        record = _validate_user(merged)
+        existing_email = self.get_user_by_email(record["email"])
+        if existing_email and existing_email["user_id"] != record["user_id"]:
+            raise DuplicateRecordError(f"User email already exists: {record['email']}")
+        write_item = self._prepare_item_for_write("users", record, existing_raw=existing_raw)
+        self._users.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     # Revoked tokens
     def revoke_token(self, jti: str, revoked_at: str | None = None) -> dict[str, Any]:
+        existing_raw = self._get_raw_by_pk("revoked_tokens", self._revoked, "jti", jti)
         record = {"jti": jti, "revoked_at": revoked_at or utc_now_iso()}
-        self._revoked.put_item(Item=record)
+        write_item = self._prepare_item_for_write("revoked_tokens", record, existing_raw=existing_raw)
+        self._revoked.put_item(Item=write_item)
         return record
 
     def is_token_revoked(self, jti: str) -> bool:
-        return "Item" in self._revoked.get_item(Key={"jti": jti})
+        return self._get_raw_by_pk("revoked_tokens", self._revoked, "jti", jti) is not None
 
     # Restaurants
     def put_restaurant(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -868,18 +1054,21 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         existing_owner = self.get_restaurant_by_owner(record["owner_id"])
         if existing_owner and existing_owner["restaurant_id"] != record["restaurant_id"]:
             raise DuplicateRecordError("Owner already has a registered restaurant")
-        self._restaurants.put_item(Item=to_dynamodb_safe(record))
-        return record
+        existing_raw = self._get_raw_by_pk(
+            "restaurants", self._restaurants, "restaurant_id", record["restaurant_id"]
+        )
+        write_item = self._prepare_item_for_write("restaurants", record, existing_raw=existing_raw)
+        self._restaurants.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     def get_restaurant(self, restaurant_id: str) -> dict[str, Any] | None:
-        item = self._restaurants.get_item(Key={"restaurant_id": restaurant_id}).get("Item")
-        return from_dynamodb_safe(item) if item else None
+        return self._get_by_pk("restaurants", self._restaurants, "restaurant_id", restaurant_id)
 
     def get_restaurant_by_owner(self, owner_id: str) -> dict[str, Any] | None:
         items = self._query_index(
             self._restaurants, "gsi_owner", self._key_eq("owner_id", owner_id)
         )
-        return items[0] if items else None
+        return self._strip_compat_key(items[0]) if items else None
 
     def list_restaurants(
         self, cuisine_origin: str | None = None, region: str | None = None
@@ -898,7 +1087,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             for row in rows:
                 rid = str(row.get("restaurant_id") or "")
                 if rid and rid not in seen:
-                    seen[rid] = row
+                    seen[rid] = self._strip_compat_key(row) or row
 
         results = list(seen.values())
         if reg and reg not in {"all", "all regions"}:
@@ -907,33 +1096,49 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         return results
 
     def update_restaurant(self, restaurant_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        existing = self.get_restaurant(restaurant_id)
-        if not existing:
+        existing_raw = self._get_raw_by_pk(
+            "restaurants", self._restaurants, "restaurant_id", restaurant_id
+        )
+        if not existing_raw:
             raise DynamoDBError(f"Restaurant not found: {restaurant_id}")
-        return self.put_restaurant({**existing, **updates, "restaurant_id": restaurant_id})
+        merged = {**existing_raw, **updates, "restaurant_id": restaurant_id}
+        record = _validate_restaurant(merged)
+        existing_owner = self.get_restaurant_by_owner(record["owner_id"])
+        if existing_owner and existing_owner["restaurant_id"] != record["restaurant_id"]:
+            raise DuplicateRecordError("Owner already has a registered restaurant")
+        write_item = self._prepare_item_for_write("restaurants", record, existing_raw=existing_raw)
+        self._restaurants.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     # Menus
     def put_menu_item(self, item: dict[str, Any]) -> dict[str, Any]:
         record = _validate_menu_item(item)
-        self._menus.put_item(Item=to_dynamodb_safe(record))
-        return record
+        raw_existing = self._menus.get_item(
+            Key={"restaurant_id": record["restaurant_id"], "food_item_id": record["food_item_id"]}
+        ).get("Item")
+        existing_raw = from_dynamodb_safe(raw_existing) if raw_existing else None
+        write_item = self._prepare_item_for_write("menus", record, existing_raw=existing_raw)
+        self._menus.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     def get_menu_item(self, restaurant_id: str, food_item_id: str) -> dict[str, Any] | None:
         item = self._menus.get_item(
             Key={"restaurant_id": restaurant_id, "food_item_id": food_item_id}
         ).get("Item")
-        return from_dynamodb_safe(item) if item else None
+        return self._strip_compat_key(from_dynamodb_safe(item)) if item else None
 
     def get_menu_item_by_id(self, food_item_id: str) -> dict[str, Any] | None:
         items = self._query_index(
             self._menus, "gsi_food_item", self._key_eq("food_item_id", food_item_id)
         )
-        return items[0] if items else None
+        return self._strip_compat_key(items[0]) if items else None
 
     def list_menu_by_restaurant(self, restaurant_id: str) -> list[dict[str, Any]]:
-        return self._query_all(
-            self._menus,
-            KeyConditionExpression=self._key_eq("restaurant_id", restaurant_id),
+        return self._strip_compat_keys(
+            self._query_all(
+                self._menus,
+                KeyConditionExpression=self._key_eq("restaurant_id", restaurant_id),
+            )
         )
 
     def list_menu_by_origin(
@@ -950,7 +1155,7 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         for row in rows:
             key = (str(row.get("restaurant_id") or ""), str(row.get("food_item_id") or ""))
             if key[0] and key[1] and key not in seen:
-                seen[key] = row
+                seen[key] = self._strip_compat_key(row) or row
         results = list(seen.values())
         if cat and cat != "all":
             results = [r for r in results if cat in str(r.get("category") or "").lower()]
@@ -958,7 +1163,9 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         return results
 
     def delete_menu_item(self, restaurant_id: str, food_item_id: str) -> bool:
-        existing = self.get_menu_item(restaurant_id, food_item_id)
+        existing = self._menus.get_item(
+            Key={"restaurant_id": restaurant_id, "food_item_id": food_item_id}
+        ).get("Item")
         if not existing:
             return False
         self._menus.delete_item(
@@ -969,36 +1176,49 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
     # Orders
     def put_order(self, item: dict[str, Any]) -> dict[str, Any]:
         record = _validate_order(item)
-        self._orders.put_item(Item=to_dynamodb_safe(record))
-        return record
+        existing_raw = self._get_raw_by_pk("orders", self._orders, "order_id", record["order_id"])
+        write_item = self._prepare_item_for_write("orders", record, existing_raw=existing_raw)
+        self._orders.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
-        item = self._orders.get_item(Key={"order_id": order_id}).get("Item")
-        return from_dynamodb_safe(item) if item else None
+        return self._get_by_pk("orders", self._orders, "order_id", order_id)
 
     def list_orders_by_customer(self, customer_id: str) -> list[dict[str, Any]]:
-        return self._query_index(
-            self._orders,
-            "gsi_customer_orders",
-            self._key_eq("customer_id", customer_id),
-            forward=False,
+        rows = self._strip_compat_keys(
+            self._query_index(
+                self._orders,
+                "gsi_customer_orders",
+                self._key_eq("customer_id", customer_id),
+                forward=False,
+            )
         )
+        rows.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return rows
 
     def list_orders_by_restaurant(self, restaurant_id: str) -> list[dict[str, Any]]:
-        return self._query_index(
-            self._orders,
-            "gsi_restaurant_orders",
-            self._key_eq("restaurant_id", restaurant_id),
-            forward=False,
+        rows = self._strip_compat_keys(
+            self._query_index(
+                self._orders,
+                "gsi_restaurant_orders",
+                self._key_eq("restaurant_id", restaurant_id),
+                forward=False,
+            )
         )
+        rows.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return rows
 
     def list_orders_by_status(self, status: str) -> list[dict[str, Any]]:
-        return self._query_index(
-            self._orders,
-            "gsi_status_orders",
-            self._key_eq("status", status.strip().upper()),
-            forward=True,
+        rows = self._strip_compat_keys(
+            self._query_index(
+                self._orders,
+                "gsi_status_orders",
+                self._key_eq("status", status.strip().upper()),
+                forward=True,
+            )
         )
+        rows.sort(key=lambda x: str(x.get("created_at") or ""))
+        return rows
 
     @staticmethod
     def _is_conditional_check_failed(exc: Exception) -> bool:
@@ -1041,77 +1261,86 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         extra: dict[str, Any] | None = None,
         expected_status: str | None = None,
     ) -> dict[str, Any]:
-        existing = self.get_order(order_id)
-        if not existing:
+        existing_raw = self._get_raw_by_pk("orders", self._orders, "order_id", order_id)
+        if not existing_raw:
             raise DynamoDBError(f"Order not found: {order_id}")
         next_status = status.strip().upper()
-        if expected_status is not None and existing.get("status") != expected_status.strip().upper():
+        if expected_status is not None and existing_raw.get("status") != expected_status.strip().upper():
             raise DynamoDBError(
-                f"Order {order_id} status changed concurrently (expected {expected_status}, found {existing.get('status')})"
+                f"Order {order_id} status changed concurrently (expected {expected_status}, found {existing_raw.get('status')})"
             )
-        merged = {**existing, **(extra or {}), "status": next_status}
+        merged = {**existing_raw, **(extra or {}), "status": next_status}
         record = _validate_order(merged)
+        write_item = self._prepare_item_for_write("orders", record, existing_raw=existing_raw)
         cond = self._attr_exists("order_id")
         if expected_status is not None:
             cond = cond & self._attr_eq("status", expected_status.strip().upper())
         else:
-            cond = cond & self._attr_eq("status", str(existing.get("status", "")))
+            cond = cond & self._attr_eq("status", str(existing_raw.get("status", "")))
         self._put_item_checked(
             self._orders,
-            record,
+            write_item,
             condition=cond,
             conflict_message=f"Order {order_id} was modified concurrently; please retry.",
         )
-        return record
+        return self._strip_compat_key(record) or record
 
     # Deliveries
     def put_delivery(self, item: dict[str, Any]) -> dict[str, Any]:
         record = _validate_delivery(item)
-        existing = self.get_delivery_by_order(record["order_id"])
-        if existing and existing["delivery_id"] != record["delivery_id"]:
+        existing_order = self.get_delivery_by_order(record["order_id"])
+        if existing_order and existing_order["delivery_id"] != record["delivery_id"]:
             raise DuplicateRecordError(f"Order {record['order_id']} already has a delivery")
+        existing_raw = self._get_raw_by_pk(
+            "delivery", self._delivery, "delivery_id", record["delivery_id"]
+        )
+        write_item = self._prepare_item_for_write("delivery", record, existing_raw=existing_raw)
         self._put_item_checked(
             self._delivery,
-            record,
+            write_item,
             condition=(
                 self._attr_exists("delivery_id")
-                if existing and existing["delivery_id"] == record["delivery_id"]
+                if existing_raw or (existing_order and existing_order["delivery_id"] == record["delivery_id"])
                 else self._attr_not_exists("delivery_id")
             ),
             conflict_message=f"Delivery {record['delivery_id']} conflict; please retry.",
         )
-        return record
+        return self._strip_compat_key(record) or record
 
     def get_delivery(self, delivery_id: str) -> dict[str, Any] | None:
-        item = self._delivery.get_item(Key={"delivery_id": delivery_id}).get("Item")
-        return from_dynamodb_safe(item) if item else None
+        return self._get_by_pk("delivery", self._delivery, "delivery_id", delivery_id)
 
     def get_delivery_by_order(self, order_id: str) -> dict[str, Any] | None:
         items = self._query_index(
             self._delivery, "gsi_order", self._key_eq("order_id", order_id)
         )
-        return items[0] if items else None
+        return self._strip_compat_key(items[0]) if items else None
 
     def list_deliveries_by_partner(self, partner_id: str) -> list[dict[str, Any]]:
-        return self._query_index(
-            self._delivery,
-            "gsi_partner_deliveries",
-            self._key_eq("partner_id", partner_id),
-            forward=False,
+        rows = self._strip_compat_keys(
+            self._query_index(
+                self._delivery,
+                "gsi_partner_deliveries",
+                self._key_eq("partner_id", partner_id),
+                forward=False,
+            )
         )
+        rows.sort(key=lambda x: str(x.get("assigned_at") or ""), reverse=True)
+        return rows
 
     def update_delivery(self, delivery_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        existing = self.get_delivery(delivery_id)
-        if not existing:
+        existing_raw = self._get_raw_by_pk("delivery", self._delivery, "delivery_id", delivery_id)
+        if not existing_raw:
             raise DynamoDBError(f"Delivery not found: {delivery_id}")
-        merged = _validate_delivery({**existing, **updates, "delivery_id": delivery_id})
+        merged = _validate_delivery({**existing_raw, **updates, "delivery_id": delivery_id})
+        write_item = self._prepare_item_for_write("delivery", merged, existing_raw=existing_raw)
         self._put_item_checked(
             self._delivery,
-            merged,
-            condition=self._attr_exists("delivery_id") & self._attr_eq("status", str(existing.get("status", ""))),
+            write_item,
+            condition=self._attr_exists("delivery_id") & self._attr_eq("status", str(existing_raw.get("status", ""))),
             conflict_message=f"Delivery {delivery_id} was modified concurrently; please retry.",
         )
-        return merged
+        return self._strip_compat_key(merged) or merged
 
     # Notifications
     def put_notification(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -1126,23 +1355,32 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
         record["order_id"] = order_id
         record["recipient_role"] = role
         record.setdefault("created_at", utc_now_iso())
-        self._notifications.put_item(Item=to_dynamodb_safe(record))
-        return record
+        write_item = self._prepare_item_for_write("notifications", record)
+        self._notifications.put_item(Item=write_item)
+        return self._strip_compat_key(record) or record
 
     def list_notifications_by_order(self, order_id: str) -> list[dict[str, Any]]:
-        return self._query_all(
-            self._notifications,
-            KeyConditionExpression=self._key_eq("order_id", str(order_id)),
-            ScanIndexForward=False,
+        rows = self._strip_compat_keys(
+            self._query_all(
+                self._notifications,
+                KeyConditionExpression=self._key_eq("order_id", str(order_id)),
+                ScanIndexForward=False,
+            )
         )
+        rows.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return rows
 
     def list_notifications_by_role(self, recipient_role: str) -> list[dict[str, Any]]:
-        return self._query_index(
-            self._notifications,
-            "gsi_recipient_role",
-            self._key_eq("recipient_role", recipient_role.strip().upper()),
-            forward=False,
+        rows = self._strip_compat_keys(
+            self._query_index(
+                self._notifications,
+                "gsi_recipient_role",
+                self._key_eq("recipient_role", recipient_role.strip().upper()),
+                forward=False,
+            )
         )
+        rows.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+        return rows
 
     def list_all_menu_items(self) -> list[dict[str, Any]]:
         """Query both cuisine origins via gsi_origin_category (zero table Scan)."""

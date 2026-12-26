@@ -21,7 +21,8 @@ from typing import Any
 
 from dynamodb_adapter import normalize_endpoint_url
 from table_definitions import (
-    compare_live_schema,
+    compare_compatibility_schema,
+    get_compatibility_table_definitions,
     get_table_definitions,
     validate_all_table_definitions,
 )
@@ -82,14 +83,28 @@ def _build_dynamodb_client(region: str, endpoint_url: str | None) -> Any:
     return boto3.client("dynamodb", **client_kwargs)
 
 
-def _create_table_idempotent(client: Any, definition: dict[str, Any]) -> tuple[str, list[str]]:
+def _format_key_schema(key_schema: list[dict[str, Any]] | None) -> str:
+    return ", ".join(
+        f"{k.get('AttributeName')}({k.get('KeyType')})"
+        for k in (key_schema or [])
+    ) or "not returned"
+
+
+def _create_table_idempotent(
+    client: Any,
+    definition: dict[str, Any],
+    compat_definition: dict[str, Any] | None = None,
+) -> tuple[str, list[str]]:
     name = definition["TableName"]
     try:
         desc = client.describe_table(TableName=name)
         live_table = (desc or {}).get("Table") or {}
-        mismatches = compare_live_schema(definition, live_table)
+        target = compat_definition or definition
+        mismatches, notes = compare_compatibility_schema(target, live_table)
         if mismatches:
             return f"SCHEMA_MISMATCH: {name}", mismatches
+        if notes:
+            return f"EXISTS (compat schema OK): {name}", []
         return f"EXISTS (schema OK): {name}", []
     except Exception as exc:  # ResourceNotFoundException from botocore
         code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
@@ -102,24 +117,27 @@ def _create_table_idempotent(client: Any, definition: dict[str, Any]) -> tuple[s
     return f"CREATED: {name}", []
 
 
-def _verify_live_tables(client: Any, definitions: list[dict[str, Any]]) -> int:
-    print(f"[VERIFY-ONLY] Auditing {len(definitions)} live DynamoDB tables (read-only DescribeTable)...")
+def _verify_live_tables(client: Any, compat_definitions: list[dict[str, Any]]) -> int:
+    print(
+        f"[VERIFY-ONLY] Auditing {len(compat_definitions)} live DynamoDB tables "
+        "(read-only DescribeTable, production compatibility manifest)..."
+    )
     failed = 0
-    for definition in definitions:
+    total_notes = 0
+    for definition in compat_definitions:
         name = definition["TableName"]
         try:
             desc = client.describe_table(TableName=name)
             live_table = (desc or {}).get("Table") or {}
             status = live_table.get("TableStatus", "UNKNOWN")
             item_count = live_table.get("ItemCount", "?")
-            live_keys = ", ".join(
-                f"{k.get('AttributeName')}({k.get('KeyType')})"
-                for k in (live_table.get("KeySchema") or [])
-            ) or "not returned"
+            live_keys = _format_key_schema(live_table.get("KeySchema"))
             live_gsis = ", ".join(
-                g.get("IndexName", "?") for g in (live_table.get("GlobalSecondaryIndexes") or [])
+                f"{g.get('IndexName', '?')}[{_format_key_schema(g.get('KeySchema'))}]"
+                for g in (live_table.get("GlobalSecondaryIndexes") or [])
             ) or "none"
-            mismatches = compare_live_schema(definition, live_table)
+            mismatches, notes = compare_compatibility_schema(definition, live_table)
+            total_notes += len(notes)
             if mismatches:
                 failed += 1
                 print(
@@ -127,12 +145,15 @@ def _verify_live_tables(client: Any, definitions: list[dict[str, Any]]) -> int:
                     f"| LiveKeys=[{live_keys}] | LiveGSIs=[{live_gsis}]"
                 )
                 for msg in mismatches:
-                    print(f"    -> {msg}")
+                    print(f"    -> MISMATCH: {msg}")
             else:
+                tag = "COMPATIBLE" if notes else "OK"
                 print(
-                    f"  OK: {name} | Status={status} | ApproxItems={item_count} "
+                    f"  {tag}: {name} | Status={status} | ApproxItems={item_count} "
                     f"| LiveKeys=[{live_keys}] | LiveGSIs=[{live_gsis}]"
                 )
+            for note in notes:
+                print(f"    -> NOTE: {note}")
         except Exception as exc:
             code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
             failed += 1
@@ -141,14 +162,19 @@ def _verify_live_tables(client: Any, definitions: list[dict[str, Any]]) -> int:
             else:
                 print(f"  ERROR: {name} | {code or type(exc).__name__}: {exc}")
     if failed:
-        print(f"[VERIFY-ONLY] FAILED: {failed} table(s) missing, unreadable, or have schema drift.")
+        print(f"[VERIFY-ONLY] FAILED: {failed} table(s) missing, unreadable, or incompatible.")
         return 1
-    print("[VERIFY-ONLY] PASSED: All live tables match canonical schema definitions.")
+    print(
+        f"[VERIFY-ONLY] PASSED: All {len(compat_definitions)} live tables are compatible "
+        f"({total_notes} compatibility note(s))."
+    )
     return 0
 
 
 def run_init(args: argparse.Namespace, *, client: Any | None = None) -> int:
     definitions = get_table_definitions(prefix=args.prefix)
+    compat_definitions = get_compatibility_table_definitions(prefix=args.prefix)
+    compat_map = {d["TableName"]: d for d in compat_definitions}
     validation_errors = validate_all_table_definitions(definitions)
     if validation_errors:
         print("ERROR: Canonical DynamoDB table definitions failed validation:", file=sys.stderr)
@@ -166,7 +192,7 @@ def run_init(args: argparse.Namespace, *, client: Any | None = None) -> int:
             )
             print("[DRY-RUN] No AWS API calls were made. Estimated cost: Rs. 0 / $0.00.")
             for d in definitions:
-                keys = ", ".join(f"{k['AttributeName']}({k['KeyType']})" for k in d["KeySchema"])
+                keys = _format_key_schema(d["KeySchema"])
                 gsis = ", ".join(g["IndexName"] for g in d.get("GlobalSecondaryIndexes", []))
                 print(f"  - {d['TableName']} | Keys: {keys} | GSIs: {gsis or 'none'}")
         return 0
@@ -184,7 +210,7 @@ def run_init(args: argparse.Namespace, *, client: Any | None = None) -> int:
             return 2
 
     if getattr(args, "verify_only", False):
-        return _verify_live_tables(client, definitions)
+        return _verify_live_tables(client, compat_definitions)
 
     region = (args.region or "ap-south-1").strip()
     endpoint_url = normalize_endpoint_url(args.endpoint_url)
@@ -194,7 +220,9 @@ def run_init(args: argparse.Namespace, *, client: Any | None = None) -> int:
     )
     mismatched_tables = 0
     for definition in definitions:
-        status, mismatches = _create_table_idempotent(client, definition)
+        status, mismatches = _create_table_idempotent(
+            client, definition, compat_map.get(definition["TableName"])
+        )
         print(f"  {status}")
         if mismatches:
             mismatched_tables += 1

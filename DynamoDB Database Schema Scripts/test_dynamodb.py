@@ -628,76 +628,131 @@ class TestSchemaValidationAndDrift(unittest.TestCase):
         self.assertTrue(any("KeySchema mismatch" in m for m in mismatches))
 
     def test_init_tables_detects_schema_drift_and_supports_verify_only(self):
+        import copy
         import init_tables
-        from table_definitions import get_table_definitions
+        from table_definitions import get_compatibility_table_definitions, get_table_definitions
 
         defs = get_table_definitions(prefix="nextgen_food_")
+        compat_defs = get_compatibility_table_definitions(prefix="nextgen_food_")
 
-        class _LiveClient:
-            def __init__(self, break_restaurants: bool):
-                self.break_restaurants = break_restaurants
+        class _CompatLiveClient:
+            def __init__(self, source_defs: list[dict], break_hash_key: bool = False):
+                self.source_defs = source_defs
+                self.break_hash_key = break_hash_key
                 self.create_calls = 0
 
             def describe_table(self, TableName: str):
-                for d in defs:
+                for d in self.source_defs:
                     if d["TableName"] == TableName:
                         payload = TestSchemaValidationAndDrift._build_matching_describe(d)
-                        if self.break_restaurants and TableName == "nextgen_food_restaurants":
-                            payload["Table"]["KeySchema"].append({"AttributeName": "None", "KeyType": "RANGE"})
-                            payload["Table"]["AttributeDefinitions"].append({"AttributeName": "None", "AttributeType": "S"})
+                        if self.break_hash_key and TableName == "nextgen_food_restaurants":
+                            payload["Table"]["KeySchema"][0]["AttributeName"] = "wrong_pk"
                         return payload
                 raise AssertionError(f"Unexpected table {TableName}")
 
             def create_table(self, **kwargs):
                 self.create_calls += 1
 
-        # Healthy verify-only passes
-        ok_client = _LiveClient(break_restaurants=False)
-        self.assertEqual(init_tables.run_init(init_tables.parse_args(["--verify-only"]), client=ok_client), 0)
-        self.assertEqual(ok_client.create_calls, 0)
+        # Exact production compatibility schema passes --verify-only and --apply (zero creates)
+        compat_client = _CompatLiveClient(compat_defs)
+        self.assertEqual(init_tables.run_init(init_tables.parse_args(["--verify-only"]), client=compat_client), 0)
+        self.assertEqual(init_tables.run_init(init_tables.parse_args(["--apply"]), client=compat_client), 0)
+        self.assertEqual(compat_client.create_calls, 0)
 
-        # Broken restaurants schema fails both --verify-only and --apply without touching AWS
-        bad_client = _LiveClient(break_restaurants=True)
+        # Genuine mismatch (wrong HASH key) fails both --verify-only and --apply without touching AWS
+        bad_client = _CompatLiveClient(compat_defs, break_hash_key=True)
         self.assertEqual(init_tables.run_init(init_tables.parse_args(["--verify-only"]), client=bad_client), 1)
         self.assertEqual(init_tables.run_init(init_tables.parse_args(["--apply"]), client=bad_client), 1)
         self.assertEqual(bad_client.create_calls, 0)
 
-        # Invalid local definition aborts before contacting client
-        import copy
+        # Invalid local clean canonical definition aborts before contacting client
         bad_defs = copy.deepcopy(defs)
         bad_defs[1]["KeySchema"].append({"AttributeName": "None", "KeyType": "RANGE"})
         with patch.object(init_tables, "get_table_definitions", return_value=bad_defs):
             self.assertEqual(init_tables.run_init(init_tables.parse_args(["--dry-run"])), 1)
 
-    def test_boto3_verify_tables_raises_schema_mismatch_on_none_sort_key(self):
+    def test_boto3_verify_tables_compatibility_and_genuine_mismatch(self):
         from dynamodb_adapter import Boto3DynamoDBStore, DynamoDBSchemaMismatchError
-        from table_definitions import get_table_definitions
+        from table_definitions import get_compatibility_table_definitions
 
-        defs = get_table_definitions(prefix="nextgen_food_")
+        compat_defs = get_compatibility_table_definitions(prefix="nextgen_food_")
 
-        class _DriftClient:
+        class _CompatClient:
+            def __init__(self, missing_gsi: bool = False):
+                self.missing_gsi = missing_gsi
+
             def describe_table(self, TableName: str):
-                for d in defs:
+                for d in compat_defs:
                     if d["TableName"] == TableName:
                         payload = TestSchemaValidationAndDrift._build_matching_describe(d)
-                        if TableName == "nextgen_food_restaurants":
-                            payload["Table"]["KeySchema"].append({"AttributeName": "None", "KeyType": "RANGE"})
-                            payload["Table"]["AttributeDefinitions"].append({"AttributeName": "None", "AttributeType": "S"})
+                        if self.missing_gsi and TableName == "nextgen_food_restaurants":
+                            payload["Table"]["GlobalSecondaryIndexes"] = [
+                                g for g in payload["Table"]["GlobalSecondaryIndexes"] if g["IndexName"] != "gsi_owner"
+                            ]
                         return payload
                 raise AssertionError(f"Unexpected table {TableName}")
 
-        store = Boto3DynamoDBStore(
+        # All 7 live compatibility tables pass verify_tables() & health_check() with transparent notes
+        ok_store = Boto3DynamoDBStore(
             region_name="ap-south-1",
             table_prefix="nextgen_food_",
             resource=_FakeDynamoResource(),
-            client=_DriftClient(),
+            client=_CompatClient(missing_gsi=False),
+        )
+        health = ok_store.health_check()
+        self.assertTrue(health["dynamodbConnected"])
+        self.assertEqual(health["schemaMode"], "compatibility")
+        self.assertEqual(len(health["tablesVerified"]), 7)
+        self.assertEqual(health["tablesMismatched"], [])
+        self.assertIn("nextgen_food_restaurants", health["compatibilityNotes"])
+
+        # Genuine missing GSI is still rejected loudly
+        bad_store = Boto3DynamoDBStore(
+            region_name="ap-south-1",
+            table_prefix="nextgen_food_",
+            resource=_FakeDynamoResource(),
+            client=_CompatClient(missing_gsi=True),
         )
         with self.assertRaises(DynamoDBSchemaMismatchError):
-            store.verify_tables()
-        health = store.health_check()
-        self.assertFalse(health["dynamodbConnected"])
-        self.assertEqual(health["tablesMismatched"], ["nextgen_food_restaurants"])
-        self.assertIn("nextgen_food_restaurants", health["schemaMismatches"])
+            bad_store.verify_tables()
+        bad_health = bad_store.health_check()
+        self.assertFalse(bad_health["dynamodbConnected"])
+        self.assertEqual(bad_health["tablesMismatched"], ["nextgen_food_restaurants"])
+
+    def test_compare_compatibility_schema_handles_trailing_none_on_single_key_unconfirmed_gsi(self):
+        from table_definitions import (
+            compare_compatibility_schema,
+            get_compatibility_table_definition_map,
+        )
+
+        users_compat = get_compatibility_table_definition_map(prefix="nextgen_food_")["nextgen_food_users"]
+        live_users = TestSchemaValidationAndDrift._build_matching_describe(users_compat)["Table"]
+        # Simulate live AWS having ('None', 'RANGE') on unconfirmed single-key gsi_email
+        for gsi in live_users["GlobalSecondaryIndexes"]:
+            if gsi["IndexName"] == "gsi_email":
+                gsi["KeySchema"].append({"AttributeName": "None", "KeyType": "RANGE"})
+        mismatches, notes = compare_compatibility_schema(users_compat, live_users)
+        self.assertEqual(mismatches, [])
+        self.assertTrue(any("gsi_email" in n and "trailing compatibility sort key" in n for n in notes))
+
+        # Unexpected non-'None' sort key on gsi_email MUST still fail
+        for gsi in live_users["GlobalSecondaryIndexes"]:
+            if gsi["IndexName"] == "gsi_email":
+                gsi["KeySchema"][1]["AttributeName"] = "unexpected_sk"
+        mismatches2, _ = compare_compatibility_schema(users_compat, live_users)
+        self.assertTrue(any("gsi_email" in m and "KeySchema mismatch" in m for m in mismatches2))
+
+        # Missing required sort key 'created_at' on composite gsi_customer_orders MUST fail
+        orders_compat = get_compatibility_table_definition_map(prefix="nextgen_food_")["nextgen_food_orders"]
+        live_orders = TestSchemaValidationAndDrift._build_matching_describe(orders_compat)["Table"]
+        for gsi in live_orders["GlobalSecondaryIndexes"]:
+            if gsi["IndexName"] == "gsi_customer_orders":
+                gsi["KeySchema"] = [
+                    {"AttributeName": "customer_id", "KeyType": "HASH"},
+                    {"AttributeName": "None", "KeyType": "RANGE"},
+                ]
+        mismatches3, _ = compare_compatibility_schema(orders_compat, live_orders)
+        self.assertTrue(any("gsi_customer_orders" in m and "KeySchema mismatch" in m for m in mismatches3))
 
 
 class TestSeedIdempotencyAndPreflight(unittest.TestCase):
@@ -728,19 +783,19 @@ class TestSeedIdempotencyAndPreflight(unittest.TestCase):
         for m in menu_records:
             self.assertNotIn("None", m)
 
-    def test_seed_apply_aborts_on_broken_restaurants_schema_before_writing(self):
+    def test_seed_apply_aborts_on_incompatible_schema_before_writing(self):
         import seed_dynamodb
-        from table_definitions import get_table_definition_map
+        from table_definitions import get_compatibility_table_definition_map
 
-        def_map = get_table_definition_map(prefix="nextgen_food_")
+        def_map = get_compatibility_table_definition_map(prefix="nextgen_food_")
 
         class _BrokenSchemaClient:
             def describe_table(self, TableName: str):
                 d = def_map[TableName]
                 payload = TestSchemaValidationAndDrift._build_matching_describe(d)
                 if TableName == "nextgen_food_restaurants":
-                    payload["Table"]["KeySchema"].append({"AttributeName": "None", "KeyType": "RANGE"})
-                    payload["Table"]["AttributeDefinitions"].append({"AttributeName": "None", "AttributeType": "S"})
+                    # Missing required 'None' RANGE key or wrong HASH key
+                    payload["Table"]["KeySchema"] = [{"AttributeName": "wrong_pk", "KeyType": "HASH"}]
                 return payload
 
         store = DynamoDBLocalMockStore()
@@ -757,9 +812,9 @@ class TestSeedIdempotencyAndPreflight(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         import seed_dynamodb
-        from table_definitions import get_table_definition_map
+        from table_definitions import get_compatibility_table_definition_map
 
-        def_map = get_table_definition_map(prefix="nextgen_food_")
+        def_map = get_compatibility_table_definition_map(prefix="nextgen_food_")
 
         class _OkSchemaClient:
             def describe_table(self, TableName: str):
@@ -769,7 +824,6 @@ class TestSeedIdempotencyAndPreflight(unittest.TestCase):
         client = _OkSchemaClient()
         args = seed_dynamodb.parse_args(["--apply", "--region", "ap-south-1"])
 
-        # First run inserts all 15 restaurants & 80 menu items
         out1 = io.StringIO()
         with redirect_stdout(out1):
             rc1 = seed_dynamodb.run_seed(args, store=store, client=client)
@@ -779,13 +833,14 @@ class TestSeedIdempotencyAndPreflight(unittest.TestCase):
         self.assertEqual(len(store.list_restaurants()), 15)
         self.assertEqual(len(store.list_all_menu_items()), 80)
 
-        # Modify one existing restaurant and one existing dish to prove re-run never overwrites
         first_rest = store.list_restaurants()[0]
         store.update_restaurant(first_rest["restaurant_id"], {"name": "Custom Preserved Kitchen"})
-        first_dish = store.get_menu_item(first_rest["restaurant_id"], store.list_menu_by_restaurant(first_rest["restaurant_id"])[0]["food_item_id"])
+        first_dish = store.get_menu_item(
+            first_rest["restaurant_id"],
+            store.list_menu_by_restaurant(first_rest["restaurant_id"])[0]["food_item_id"],
+        )
         store.put_menu_item({**first_dish, "price": 999.0})
 
-        # Second run inserts 0, skips 15 & 80, keeps custom edits intact
         out2 = io.StringIO()
         with redirect_stdout(out2):
             rc2 = seed_dynamodb.run_seed(args, store=store, client=client)
@@ -800,101 +855,304 @@ class TestSeedIdempotencyAndPreflight(unittest.TestCase):
         self.assertEqual(len(store.list_restaurants()), 15)
         self.assertEqual(len(store.list_all_menu_items()), 80)
 
-    def test_seed_apply_boto3_conditional_put_and_pagination_counts(self):
-        import io
-        from contextlib import redirect_stdout
+
+class _FakeCondition:
+    """Minimal boto3 ConditionBase substitute supporting exists, not_exists, eq, and '&'."""
+
+    def __init__(self, predicate):
+        self._predicate = predicate
+
+    def __and__(self, other: "_FakeCondition") -> "_FakeCondition":
+        return _FakeCondition(lambda existing: self._predicate(existing) and other._predicate(existing))
+
+    def check(self, existing: dict | None) -> bool:
+        return bool(self._predicate(existing))
+
+
+class _StrictDynamoTable:
+    """In-memory DynamoDB emulator that strictly enforces exact live AWS KeySchema (incl. 'None' RANGE)."""
+
+    def __init__(self, definition: dict):
+        self.name = definition["TableName"]
+        self.definition = definition
+        self.hash_key = next(k["AttributeName"] for k in definition["KeySchema"] if k["KeyType"] == "HASH")
+        self.range_key = next((k["AttributeName"] for k in definition["KeySchema"] if k["KeyType"] == "RANGE"), None)
+        self.gsis = {g["IndexName"]: g for g in definition.get("GlobalSecondaryIndexes", [])}
+        self.by_key: dict[tuple, dict] = {}
+        self.ops: list[str] = []
+        self.conditions_seen = 0
+
+    def _extract_pk(self, mapping: dict, op: str) -> tuple:
+        if self.hash_key not in mapping or mapping[self.hash_key] in (None, ""):
+            raise AssertionError(f"ValidationException ({self.name}.{op}): Missing the key {self.hash_key} in the item")
+        if self.range_key is not None:
+            if self.range_key not in mapping or mapping[self.range_key] in (None, ""):
+                raise AssertionError(f"ValidationException ({self.name}.{op}): Missing the key {self.range_key} in the item")
+            return (mapping[self.hash_key], mapping[self.range_key])
+        return (mapping[self.hash_key],)
+
+    def put_item(self, Item, ConditionExpression=None):
+        self.ops.append("put_item")
+        key = self._extract_pk(Item, "put_item")
+        if ConditionExpression is not None:
+            self.conditions_seen += 1
+            existing = self.by_key.get(key)
+            if isinstance(ConditionExpression, _FakeCondition) and not ConditionExpression.check(existing):
+                err = Exception("ConditionalCheckFailedException")
+                err.response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+                raise err
+        self.by_key[key] = dict(Item)
+        return {}
+
+    def get_item(self, Key):
+        self.ops.append("get_item")
+        if len(Key) != (2 if self.range_key else 1):
+            raise AssertionError(
+                f"ValidationException ({self.name}.get_item): The provided key element does not match the schema: {Key}"
+            )
+        key = self._extract_pk(Key, "get_item")
+        row = self.by_key.get(key)
+        return {"Item": dict(row)} if row else {}
+
+    def delete_item(self, Key):
+        self.ops.append("delete_item")
+        key = self._extract_pk(Key, "delete_item")
+        self.by_key.pop(key, None)
+        return {}
+
+    def query(self, **kwargs):
+        self.ops.append("query")
+        index_name = kwargs.get("IndexName")
+        key_expr = kwargs.get("KeyConditionExpression")
+        attr, val = key_expr if isinstance(key_expr, tuple) else (None, None)
+        if index_name:
+            gsi = self.gsis.get(index_name)
+            if not gsi:
+                raise AssertionError(f"ValidationException: Table {self.name} has no index {index_name}")
+            gsi_hash = next(k["AttributeName"] for k in gsi["KeySchema"] if k["KeyType"] == "HASH")
+            gsi_range = next((k["AttributeName"] for k in gsi["KeySchema"] if k["KeyType"] == "RANGE"), None)
+            if attr != gsi_hash:
+                raise AssertionError(f"ValidationException: Index {index_name} expects HASH {gsi_hash}, got {attr}")
+            # DynamoDB GSIs are sparse: items missing any GSI key attribute are omitted from the index!
+            matched = [
+                dict(it)
+                for it in self.by_key.values()
+                if it.get(gsi_hash) == val and (gsi_range is None or gsi_range in it)
+            ]
+        else:
+            if attr != self.hash_key:
+                raise AssertionError(f"ValidationException: Table {self.name} expects HASH {self.hash_key}, got {attr}")
+            matched = [dict(it) for it in self.by_key.values() if it.get(self.hash_key) == val]
+
+        # Paginate 4 items per page to verify ExclusiveStartKey / LastEvaluatedKey handling
+        start = int((kwargs.get("ExclusiveStartKey") or {}).get("offset", 0))
+        page_size = 4
+        chunk = matched[start : start + page_size]
+        resp: dict = {"Items": chunk}
+        if start + page_size < len(matched):
+            resp["LastEvaluatedKey"] = {"offset": start + page_size}
+        return resp
+
+    def scan(self, **kwargs):
+        raise AssertionError(f"Unexpected DynamoDB Scan on table {self.name}!")
+
+
+class TestLiveProductionCompatibility(unittest.TestCase):
+    """End-to-end tests against all 7 actual AWS production schemas including literal 'None' keys."""
+
+    def _build_strict_env(self):
         from dynamodb_adapter import Boto3DynamoDBStore
-        import seed_dynamodb
-        from table_definitions import get_table_definition_map
+        from table_definitions import get_compatibility_table_definition_map
 
-        def_map = get_table_definition_map(prefix="nextgen_food_")
+        compat_map = get_compatibility_table_definition_map(prefix="nextgen_food_")
+        tables = {name: _StrictDynamoTable(defn) for name, defn in compat_map.items()}
 
-        class _ConditionalError(Exception):
-            def __init__(self):
-                super().__init__("ConditionalCheckFailedException")
-                self.response = {"Error": {"Code": "ConditionalCheckFailedException"}}
-
-        class _ConditionalTable(_FakeTable):
-            def __init__(self, name: str, pk_fields: tuple[str, ...]):
-                super().__init__(name)
-                self.pk_fields = pk_fields
-                self.by_key: dict[tuple, dict] = {}
-                self.conditions_seen = 0
-
-            def put_item(self, Item, ConditionExpression=None):
-                self.ops.append("put_item")
-                if ConditionExpression is not None:
-                    self.conditions_seen += 1
-                key = tuple(Item[k] for k in self.pk_fields)
-                if ConditionExpression is not None and key in self.by_key:
-                    raise _ConditionalError()
-                self.by_key[key] = dict(Item)
-                self.items = list(self.by_key.values())
-                return {}
-
-            def get_item(self, Key):
-                self.ops.append("get_item")
-                key = tuple(Key[k] for k in self.pk_fields)
-                row = self.by_key.get(key)
-                return {"Item": dict(row)} if row else {}
-
-            def query(self, **kwargs):
-                self.ops.append("query")
-                key_expr = kwargs.get("KeyConditionExpression")
-                attr, val = key_expr if isinstance(key_expr, tuple) else (None, None)
-                matched = [dict(it) for it in self.by_key.values() if attr is None or it.get(attr) == val]
-                # Paginate 4 items per page to exercise ExclusiveStartKey / LastEvaluatedKey
-                start = int((kwargs.get("ExclusiveStartKey") or {}).get("offset", 0))
-                page_size = 4
-                chunk = matched[start : start + page_size]
-                resp: dict = {"Items": chunk}
-                if start + page_size < len(matched):
-                    resp["LastEvaluatedKey"] = {"offset": start + page_size}
-                return resp
-
-        class _ConditionalResource:
-            def __init__(self):
-                self.tables = {
-                    "nextgen_food_restaurants": _ConditionalTable("nextgen_food_restaurants", ("restaurant_id",)),
-                    "nextgen_food_menus": _ConditionalTable("nextgen_food_menus", ("restaurant_id", "food_item_id")),
-                }
-
+        class _StrictResource:
             def Table(self, name: str):
-                if name not in self.tables:
-                    self.tables[name] = _FakeTable(name)
-                return self.tables[name]
+                return tables[name]
 
-        class _OkClient:
+        class _StrictClient:
             def describe_table(self, TableName: str):
-                return TestSchemaValidationAndDrift._build_matching_describe(def_map[TableName])
+                return TestSchemaValidationAndDrift._build_matching_describe(compat_map[TableName])
 
-        res = _ConditionalResource()
-        client = _OkClient()
+        client = _StrictClient()
         store = Boto3DynamoDBStore(
             region_name="ap-south-1",
             table_prefix="nextgen_food_",
-            resource=res,
+            resource=_StrictResource(),
             client=client,
         )
         store._key_eq = lambda attr, val: (attr, val)
-        store._attr_not_exists = lambda attr: ("not_exists", attr)
+        store._attr_exists = lambda attr: _FakeCondition(lambda ex: ex is not None and attr in ex)
+        store._attr_not_exists = lambda attr: _FakeCondition(lambda ex: ex is None or attr not in ex)
+        store._attr_eq = lambda attr, val: _FakeCondition(lambda ex: ex is not None and ex.get(attr) == val)
+        return store, client, tables
 
-        # Verify pure restaurant_id HASH-only insert & retrieval (zero 'None' key, zero Scan)
+    def test_all_7_tables_crud_and_legacy_none_key_preservation(self):
+        store, _client, tables = self._build_strict_env()
+
+        # Verify all 7 live tables pass verify_tables()
+        status = store.verify_tables()
+        self.assertEqual(status["status"], "connected")
+        self.assertEqual(status["schemaMode"], "compatibility")
+        self.assertEqual(len(status["tablesVerified"]), 7)
+
+        # 1. Users (PK user_id HASH + 'None' RANGE)
+        user = store.put_user({
+            "user_id": "usr_1",
+            "name": "Priya",
+            "email": "priya@example.com",
+            "password_hash": "pbkdf2:sha256:abc",
+            "role": "CUSTOMER",
+        })
+        self.assertNotIn("None", user)
+        self.assertEqual(tables["nextgen_food_users"].by_key[("usr_1", "NONE")]["None"], "NONE")
+        self.assertEqual(store.get_user("usr_1")["email"], "priya@example.com")
+        self.assertEqual(store.get_user_by_email("priya@example.com")["user_id"], "usr_1")
+        self.assertEqual(len(store.list_users_by_role("CUSTOMER")), 1)
+        updated_user = store.update_user("usr_1", {"name": "Priya Nair"})
+        self.assertEqual(updated_user["name"], "Priya Nair")
+        self.assertEqual(len(tables["nextgen_food_users"].by_key), 1)
+
+        # Pre-existing legacy user with non-standard 'None' value is retrieved & updated WITHOUT duplicating!
+        tables["nextgen_food_users"].by_key[("usr_legacy", "legacy_sk")] = {
+            "user_id": "usr_legacy",
+            "None": "legacy_sk",
+            "name": "Legacy Owner",
+            "email": "legacy@example.com",
+            "password_hash": "pbkdf2:sha256:xyz",
+            "role": "RESTAURANT",
+        }
+        legacy = store.get_user("usr_legacy")
+        self.assertIsNotNone(legacy)
+        self.assertNotIn("None", legacy)
+        store.update_user("usr_legacy", {"name": "Legacy Owner Updated"})
+        self.assertIn(("usr_legacy", "legacy_sk"), tables["nextgen_food_users"].by_key)
+        self.assertNotIn(("usr_legacy", "NONE"), tables["nextgen_food_users"].by_key)
+
+        # 2. Restaurants (PK restaurant_id HASH + 'None' RANGE; gsi_owner has 'None' RANGE)
+        rest = store.put_restaurant({
+            "restaurant_id": "rst_test",
+            "owner_id": "usr_legacy",
+            "name": "Test Kitchen",
+            "cuisine_origin": "INDIAN",
+            "region": "South Indian",
+        })
+        self.assertNotIn("None", rest)
+        self.assertEqual(tables["nextgen_food_restaurants"].by_key[("rst_test", "NONE")]["None"], "NONE")
+        self.assertEqual(store.get_restaurant("rst_test")["name"], "Test Kitchen")
+        self.assertEqual(store.get_restaurant_by_owner("usr_legacy")["restaurant_id"], "rst_test")
+        self.assertEqual(len(store.list_restaurants(cuisine_origin="INDIAN", region="south indian")), 1)
+        self.assertEqual(store.update_restaurant("rst_test", {"name": "Test Kitchen v2"})["name"], "Test Kitchen v2")
+        self.assertEqual(len(tables["nextgen_food_restaurants"].by_key), 1)
+
+        # 3. Menus (PK restaurant_id + food_item_id; gsi_food_item has 'None' RANGE so item MUST carry 'None')
+        dish = store.put_menu_item({
+            "restaurant_id": "rst_test",
+            "food_item_id": "mnu_test",
+            "name": "Masala Dosa",
+            "category": "Tiffin & Dosas",
+            "cuisine_origin": "INDIAN",
+            "price": 120.0,
+        })
+        self.assertNotIn("None", dish)
+        self.assertEqual(tables["nextgen_food_menus"].by_key[("rst_test", "mnu_test")]["None"], "NONE")
+        self.assertEqual(store.get_menu_item("rst_test", "mnu_test")["name"], "Masala Dosa")
+        self.assertEqual(store.get_menu_item_by_id("mnu_test")["name"], "Masala Dosa")
+        self.assertEqual(len(store.list_menu_by_restaurant("rst_test")), 1)
+        self.assertTrue(store.delete_menu_item("rst_test", "mnu_test"))
+        self.assertIsNone(store.get_menu_item_by_id("mnu_test"))
+
+        # 4. Orders (PK order_id HASH + 'None' RANGE)
+        order = store.put_order({
+            "order_id": "ord_1",
+            "customer_id": "usr_1",
+            "restaurant_id": "rst_test",
+            "items": [{"food_item_id": "mnu_test", "name": "Masala Dosa", "qty": 1, "price": 120}],
+            "total_amount": 120.0,
+        })
+        self.assertNotIn("None", order)
+        self.assertEqual(tables["nextgen_food_orders"].by_key[("ord_1", "NONE")]["None"], "NONE")
+        self.assertEqual(store.get_order("ord_1")["status"], "PLACED")
+        self.assertEqual(len(store.list_orders_by_customer("usr_1")), 1)
+        self.assertEqual(len(store.list_orders_by_restaurant("rst_test")), 1)
+        self.assertEqual(store.update_order_status("ord_1", "ACCEPTED")["status"], "ACCEPTED")
+        self.assertEqual(len(store.list_orders_by_status("ACCEPTED")), 1)
+
+        # 5. Deliveries (PK delivery_id HASH + 'None' RANGE; gsi_order has 'None' RANGE)
+        dlv = store.put_delivery({
+            "delivery_id": "dlv_1",
+            "order_id": "ord_1",
+            "partner_id": "usr_partner_1",
+            "pickup_address": "MG Road",
+            "delivery_address": "Indiranagar",
+        })
+        self.assertNotIn("None", dlv)
+        self.assertEqual(tables["nextgen_food_delivery"].by_key[("dlv_1", "NONE")]["None"], "NONE")
+        self.assertEqual(store.get_delivery("dlv_1")["order_id"], "ord_1")
+        self.assertEqual(store.get_delivery_by_order("ord_1")["delivery_id"], "dlv_1")
+        self.assertEqual(store.update_delivery("dlv_1", {"status": "PICKED_UP"})["status"], "PICKED_UP")
+        self.assertEqual(len(store.list_deliveries_by_partner("usr_partner_1")), 1)
+
+        # 6. Revoked tokens (PK jti HASH + 'None' RANGE; zero GSIs)
+        self.assertFalse(store.is_token_revoked("jti_abc"))
+        store.revoke_token("jti_abc")
+        self.assertEqual(tables["nextgen_food_revoked_tokens"].by_key[("jti_abc", "NONE")]["None"], "NONE")
+        self.assertTrue(store.is_token_revoked("jti_abc"))
+
+        # 7. Notifications (PK order_id + notification_id; NO 'None' attr!)
+        ntf = store.put_notification({
+            "order_id": "ord_1",
+            "notification_id": "ntf_1",
+            "recipient_role": "CUSTOMER",
+            "event_type": "ORDER_PLACED",
+            "subject": "Order Confirmed",
+            "message": "Your order is placed",
+        })
+        self.assertNotIn("None", tables["nextgen_food_notifications"].by_key[("ord_1", "ntf_1")])
+        self.assertEqual(ntf["order_id"], "ord_1")
+        self.assertEqual(len(store.list_notifications_by_order("ord_1")), 1)
+        self.assertEqual(len(store.list_notifications_by_role("CUSTOMER")), 1)
+
+        # Ensure ZERO Scan calls occurred across all 7 tables
+        for tbl in tables.values():
+            self.assertNotIn("scan", tbl.ops)
+
+    def test_seed_apply_against_strict_live_schemas_with_pagination_and_idempotency(self):
+        import io
+        from contextlib import redirect_stdout
+        import seed_dynamodb
+
+        store, client, tables = self._build_strict_env()
+
+        # First run inserts all 15 restaurants & 80 menu items with literal 'None' keys where required
         out1 = io.StringIO()
         with redirect_stdout(out1):
             rc1 = seed_dynamodb.run_seed(seed_dynamodb.parse_args(["--apply"]), store=store, client=client)
         self.assertEqual(rc1, 0)
-        self.assertEqual(res.tables["nextgen_food_restaurants"].conditions_seen, 15)
-        self.assertEqual(res.tables["nextgen_food_menus"].conditions_seen, 80)
-        self.assertNotIn("scan", res.tables["nextgen_food_restaurants"].ops)
-        self.assertNotIn("scan", res.tables["nextgen_food_menus"].ops)
-        self.assertIn("Catalog after seed: 15 restaurants (10 Indian / 5 Intl), 80 dishes (64 Indian / 16 Intl).", out1.getvalue())
-        for row in res.tables["nextgen_food_restaurants"].by_key.values():
-            self.assertNotIn("None", row)
-        for row in res.tables["nextgen_food_menus"].by_key.values():
-            self.assertNotIn("None", row)
+        self.assertEqual(tables["nextgen_food_restaurants"].conditions_seen, 15)
+        self.assertEqual(tables["nextgen_food_menus"].conditions_seen, 80)
+        self.assertEqual(len(tables["nextgen_food_restaurants"].by_key), 15)
+        self.assertEqual(len(tables["nextgen_food_menus"].by_key), 80)
+        self.assertIn(
+            "Catalog after seed: 15 restaurants (10 Indian / 5 Intl), 80 dishes (64 Indian / 16 Intl).",
+            out1.getvalue(),
+        )
+        # All 15 restaurants & all 80 menu items are indexed in gsi_owner / gsi_food_item!
+        for row in tables["nextgen_food_restaurants"].by_key.values():
+            self.assertEqual(row["None"], "NONE")
+        for row in tables["nextgen_food_menus"].by_key.values():
+            self.assertEqual(row["None"], "NONE")
+        self.assertEqual(store.get_menu_item_by_id("mnu_001")["food_item_id"], "mnu_001")
+        self.assertEqual(store.get_menu_item_by_id("mnu_080")["food_item_id"], "mnu_080")
 
-        # Re-run skips all 15 & 80 and counts remain exact across paginated queries
+        # Returned dicts never leak literal 'None' to API callers
+        for r in store.list_restaurants():
+            self.assertNotIn("None", r)
+        for m in store.list_all_menu_items():
+            self.assertNotIn("None", m)
+
+        # Second run is 100% idempotent: inserts 0, skips 15 & 80
         out2 = io.StringIO()
         with redirect_stdout(out2):
             rc2 = seed_dynamodb.run_seed(seed_dynamodb.parse_args(["--apply"]), store=store, client=client)
@@ -902,16 +1160,21 @@ class TestSeedIdempotencyAndPreflight(unittest.TestCase):
         self.assertIn("Restaurants: 0 inserted, 15 skipped.", out2.getvalue())
         self.assertIn("Menu items: 0 inserted, 80 skipped.", out2.getvalue())
 
-        # Direct _put_if_absent handles ConditionalCheckFailedException as skipped
-        sample_rest = next(iter(res.tables["nextgen_food_restaurants"].by_key.values()))
+        # Direct _put_if_absent treats ConditionalCheckFailedException as skipped
+        sample_rest = next(iter(tables["nextgen_food_restaurants"].by_key.values()))
         inserted = seed_dynamodb._put_if_absent(
             store,
             "_restaurants",
             sample_rest,
+            logical_name="restaurants",
             key_name="restaurant_id",
             fallback_put=store.put_restaurant,
         )
         self.assertFalse(inserted)
+
+        # Zero Scan operations across the entire seed + lookup lifecycle
+        self.assertNotIn("scan", tables["nextgen_food_restaurants"].ops)
+        self.assertNotIn("scan", tables["nextgen_food_menus"].ops)
 
 
 if __name__ == "__main__":

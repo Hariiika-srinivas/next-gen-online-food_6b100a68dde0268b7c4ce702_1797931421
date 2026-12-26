@@ -24,7 +24,10 @@ from dynamodb_adapter import (
     _validate_restaurant,
     normalize_endpoint_url,
 )
-from table_definitions import compare_live_schema, get_table_definition_map
+from table_definitions import (
+    compare_compatibility_schema,
+    get_compatibility_table_definition_map,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SEED_FILE = (
@@ -168,8 +171,8 @@ def build_seed_records(
 
 
 def validate_live_catalog_schemas(client: Any, prefix: str) -> list[str]:
-    """Validate live restaurants and menus table schemas via DescribeTable before any write."""
-    expected_map = get_table_definition_map(prefix=prefix)
+    """Validate live restaurants and menus table schemas against compatibility manifest before writes."""
+    expected_map = get_compatibility_table_definition_map(prefix=prefix)
     errors: list[str] = []
     for logical in ("restaurants", "menus"):
         name = f"{prefix}{logical}"
@@ -185,7 +188,8 @@ def validate_live_catalog_schemas(client: Any, prefix: str) -> list[str]:
         if status and status not in {"ACTIVE", "UPDATING"}:
             errors.append(f"{name}: TableStatus is {status!r} (expected ACTIVE)")
             continue
-        errors.extend(compare_live_schema(expected, live_table))
+        mismatches, _notes = compare_compatibility_schema(expected, live_table)
+        errors.extend(mismatches)
     return errors
 
 
@@ -194,16 +198,22 @@ def _put_if_absent(
     table_attr: str,
     record: dict[str, Any],
     *,
+    logical_name: str,
     key_name: str,
     fallback_put: Any,
 ) -> bool:
-    """Insert record only if absent. Returns True if inserted, False if skipped."""
+    """Insert record only if absent. Supplies live compatibility keys (e.g. 'None')."""
     table = getattr(store, table_attr, None)
     if table is not None and hasattr(store, "_attr_not_exists") and hasattr(store, "_put_item_checked"):
+        write_item = (
+            store._prepare_item_for_write(logical_name, record)
+            if hasattr(store, "_prepare_item_for_write")
+            else dict(record)
+        )
         try:
             store._put_item_checked(
                 table,
-                record,
+                write_item,
                 condition=store._attr_not_exists(key_name),
                 conflict_message=f"{key_name}={record.get(key_name)} already exists",
             )
@@ -308,13 +318,11 @@ def run_seed(
             )
             restaurants_skipped += 1
             continue
-        # Ensure we never pass unexpected placeholder keys like 'None'
-        if any(str(k).strip().lower() in {"", "none", "null"} for k in record.keys()):
-            raise ValueError(f"Refusing to write invalid key name in restaurant record: {record['restaurant_id']}")
         inserted = _put_if_absent(
             store,
             "_restaurants",
             record,
+            logical_name="restaurants",
             key_name="restaurant_id",
             fallback_put=store.put_restaurant,
         )
@@ -330,14 +338,11 @@ def run_seed(
         if existing_item is not None:
             menu_skipped += 1
             continue
-        if any(str(k).strip().lower() in {"", "none", "null"} for k in record.keys()):
-            raise ValueError(
-                f"Refusing to write invalid key name in menu record: {record['restaurant_id']}/{record['food_item_id']}"
-            )
         inserted = _put_if_absent(
             store,
             "_menus",
             record,
+            logical_name="menus",
             key_name="food_item_id",
             fallback_put=store.put_menu_item,
         )
