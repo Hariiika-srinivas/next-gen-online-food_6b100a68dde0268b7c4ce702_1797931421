@@ -20,12 +20,16 @@ import sys
 from typing import Any
 
 from dynamodb_adapter import normalize_endpoint_url
-from table_definitions import get_table_definitions
+from table_definitions import (
+    compare_live_schema,
+    get_table_definitions,
+    validate_all_table_definitions,
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Initialize Amazon DynamoDB tables for Next-Gen Online Food Delivery Platform."
+        description="Initialize or verify Amazon DynamoDB tables for Next-Gen Online Food Delivery Platform."
     )
     parser.add_argument(
         "--prefix",
@@ -46,12 +50,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print table schemas without contacting AWS (default when --apply is omitted).",
+        help="Validate and print table schemas without contacting AWS (default).",
+    )
+    mode.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Read-only DescribeTable audit of all 7 live tables (no create/modify/delete calls).",
     )
     mode.add_argument(
         "--apply",
         action="store_true",
-        help="Actually create missing tables via Boto3.",
+        help="Validate schemas and create missing tables via Boto3 (never deletes/modifies existing tables).",
     )
     parser.add_argument(
         "--dump-json",
@@ -64,11 +73,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def _create_table_idempotent(client: Any, definition: dict[str, Any]) -> str:
+def _build_dynamodb_client(region: str, endpoint_url: str | None) -> Any:
+    import boto3  # type: ignore
+
+    client_kwargs: dict[str, Any] = {"region_name": region}
+    if endpoint_url is not None:
+        client_kwargs["endpoint_url"] = endpoint_url
+    return boto3.client("dynamodb", **client_kwargs)
+
+
+def _create_table_idempotent(client: Any, definition: dict[str, Any]) -> tuple[str, list[str]]:
     name = definition["TableName"]
     try:
-        client.describe_table(TableName=name)
-        return f"EXISTS: {name}"
+        desc = client.describe_table(TableName=name)
+        live_table = (desc or {}).get("Table") or {}
+        mismatches = compare_live_schema(definition, live_table)
+        if mismatches:
+            return f"SCHEMA_MISMATCH: {name}", mismatches
+        return f"EXISTS (schema OK): {name}", []
     except Exception as exc:  # ResourceNotFoundException from botocore
         code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
         if code != "ResourceNotFoundException":
@@ -77,13 +99,64 @@ def _create_table_idempotent(client: Any, definition: dict[str, Any]) -> str:
     client.create_table(**definition)
     waiter = client.get_waiter("table_exists")
     waiter.wait(TableName=name, WaiterConfig={"Delay": 2, "MaxAttempts": 30})
-    return f"CREATED: {name}"
+    return f"CREATED: {name}", []
 
 
-def run_init(args: argparse.Namespace) -> int:
+def _verify_live_tables(client: Any, definitions: list[dict[str, Any]]) -> int:
+    print(f"[VERIFY-ONLY] Auditing {len(definitions)} live DynamoDB tables (read-only DescribeTable)...")
+    failed = 0
+    for definition in definitions:
+        name = definition["TableName"]
+        try:
+            desc = client.describe_table(TableName=name)
+            live_table = (desc or {}).get("Table") or {}
+            status = live_table.get("TableStatus", "UNKNOWN")
+            item_count = live_table.get("ItemCount", "?")
+            live_keys = ", ".join(
+                f"{k.get('AttributeName')}({k.get('KeyType')})"
+                for k in (live_table.get("KeySchema") or [])
+            ) or "not returned"
+            live_gsis = ", ".join(
+                g.get("IndexName", "?") for g in (live_table.get("GlobalSecondaryIndexes") or [])
+            ) or "none"
+            mismatches = compare_live_schema(definition, live_table)
+            if mismatches:
+                failed += 1
+                print(
+                    f"  SCHEMA_MISMATCH: {name} | Status={status} | ApproxItems={item_count} "
+                    f"| LiveKeys=[{live_keys}] | LiveGSIs=[{live_gsis}]"
+                )
+                for msg in mismatches:
+                    print(f"    -> {msg}")
+            else:
+                print(
+                    f"  OK: {name} | Status={status} | ApproxItems={item_count} "
+                    f"| LiveKeys=[{live_keys}] | LiveGSIs=[{live_gsis}]"
+                )
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            failed += 1
+            if code == "ResourceNotFoundException":
+                print(f"  MISSING: {name}")
+            else:
+                print(f"  ERROR: {name} | {code or type(exc).__name__}: {exc}")
+    if failed:
+        print(f"[VERIFY-ONLY] FAILED: {failed} table(s) missing, unreadable, or have schema drift.")
+        return 1
+    print("[VERIFY-ONLY] PASSED: All live tables match canonical schema definitions.")
+    return 0
+
+
+def run_init(args: argparse.Namespace, *, client: Any | None = None) -> int:
     definitions = get_table_definitions(prefix=args.prefix)
+    validation_errors = validate_all_table_definitions(definitions)
+    if validation_errors:
+        print("ERROR: Canonical DynamoDB table definitions failed validation:", file=sys.stderr)
+        for err in validation_errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
 
-    if not args.apply:
+    if not args.apply and not getattr(args, "verify_only", False):
         if args.dump_json:
             print(json.dumps(definitions, indent=2))
         else:
@@ -98,29 +171,42 @@ def run_init(args: argparse.Namespace) -> int:
                 print(f"  - {d['TableName']} | Keys: {keys} | GSIs: {gsis or 'none'}")
         return 0
 
-    try:
-        import boto3  # type: ignore
-    except ImportError:
-        print(
-            "ERROR: boto3 is not installed. Run: pip install boto3",
-            file=sys.stderr,
-        )
-        return 2
+    if client is None:
+        try:
+            region = (args.region or "ap-south-1").strip()
+            endpoint_url = normalize_endpoint_url(args.endpoint_url)
+            client = _build_dynamodb_client(region, endpoint_url)
+        except ImportError:
+            print(
+                "ERROR: boto3 is not installed. Run: pip install boto3",
+                file=sys.stderr,
+            )
+            return 2
+
+    if getattr(args, "verify_only", False):
+        return _verify_live_tables(client, definitions)
 
     region = (args.region or "ap-south-1").strip()
     endpoint_url = normalize_endpoint_url(args.endpoint_url)
-    client_kwargs: dict[str, Any] = {"region_name": region}
-    if endpoint_url is not None:
-        client_kwargs["endpoint_url"] = endpoint_url
-
-    client = boto3.client("dynamodb", **client_kwargs)
     print(
         f"[APPLY] Ensuring {len(definitions)} DynamoDB tables "
         f"(region={region}, endpoint={endpoint_url or 'AWS'})..."
     )
+    mismatched_tables = 0
     for definition in definitions:
-        status = _create_table_idempotent(client, definition)
+        status, mismatches = _create_table_idempotent(client, definition)
         print(f"  {status}")
+        if mismatches:
+            mismatched_tables += 1
+            for msg in mismatches:
+                print(f"    -> {msg}", file=sys.stderr)
+    if mismatched_tables:
+        print(
+            f"ERROR: {mismatched_tables} existing table(s) have schema drift. "
+            "No existing tables were modified or deleted.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

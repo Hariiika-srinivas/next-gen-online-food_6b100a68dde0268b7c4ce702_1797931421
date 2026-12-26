@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import os
 import re
+import sys
 from typing import Any
 import uuid
 
@@ -702,25 +703,48 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             ScanIndexForward=forward,
         )
 
-    def verify_tables(self) -> dict[str, Any]:
-        """Confirm all 7 required tables exist and are accessible via DescribeTable only.
+    def _load_expected_table_definitions(self) -> dict[str, dict[str, Any]]:
+        try:
+            from table_definitions import get_table_definition_map  # type: ignore
+        except ImportError:
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            from table_definitions import get_table_definition_map  # type: ignore
+        return get_table_definition_map(prefix=self.table_prefix)
 
-        NEVER creates or deletes tables.
+    def verify_tables(self) -> dict[str, Any]:
+        """Confirm all 7 required tables exist, are accessible, and match canonical schema.
+
+        Uses DescribeTable only. NEVER creates, modifies, or deletes tables.
         """
+        from table_definitions import compare_live_schema  # type: ignore
+
         client = self._get_client()
+        expected_defs = self._load_expected_table_definitions()
         verified: list[str] = []
         missing: list[str] = []
+        mismatched: list[str] = []
+        schema_mismatches: dict[str, list[str]] = {}
         errors: dict[str, str] = {}
 
         for table_name in self._table_names:
             try:
                 desc = client.describe_table(TableName=table_name)
-                status = (desc.get("Table", {}) or {}).get("TableStatus", "ACTIVE")
-                if status in {"ACTIVE", "UPDATING"}:
-                    verified.append(table_name)
-                else:
+                live_table = (desc.get("Table", {}) or {})
+                status = live_table.get("TableStatus", "ACTIVE")
+                if status not in {"ACTIVE", "UPDATING"}:
                     missing.append(table_name)
                     errors[table_name] = f"Table status is {status}"
+                    continue
+                expected = expected_defs.get(table_name)
+                drift = compare_live_schema(expected, live_table) if expected else []
+                if drift:
+                    mismatched.append(table_name)
+                    schema_mismatches[table_name] = drift
+                    errors[table_name] = "; ".join(drift)
+                else:
+                    verified.append(table_name)
             except Exception as exc:
                 code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
                 if code == "ResourceNotFoundException":
@@ -739,6 +763,20 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             )
             err.tables_verified = verified  # type: ignore[attr-defined]
             err.tables_missing = missing  # type: ignore[attr-defined]
+            err.tables_mismatched = mismatched  # type: ignore[attr-defined]
+            err.schema_mismatches = schema_mismatches  # type: ignore[attr-defined]
+            raise err
+
+        if mismatched:
+            details = "; ".join(f"{t}: {' | '.join(schema_mismatches[t])}" for t in mismatched)
+            err = DynamoDBSchemaMismatchError(
+                "DynamoDB schema mismatch detected "
+                f"(region={self.region_name}, prefix={self.table_prefix!r}): {details}"
+            )
+            err.tables_verified = verified  # type: ignore[attr-defined]
+            err.tables_missing = missing  # type: ignore[attr-defined]
+            err.tables_mismatched = mismatched  # type: ignore[attr-defined]
+            err.schema_mismatches = schema_mismatches  # type: ignore[attr-defined]
             raise err
 
         return {
@@ -750,13 +788,15 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
             "endpointMode": "custom" if self.endpoint_url else "aws-default",
             "tablesVerified": verified,
             "tablesMissing": missing,
+            "tablesMismatched": mismatched,
+            "schemaMismatches": schema_mismatches,
             "errors": errors,
         }
 
     def health_check(self) -> dict[str, Any]:
         try:
             return self.verify_tables()
-        except DynamoDBTableMissingError as exc:
+        except (DynamoDBTableMissingError, DynamoDBSchemaMismatchError) as exc:
             return {
                 "status": "error",
                 "liveAws": False,
@@ -765,6 +805,8 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
                 "tablePrefix": self.table_prefix,
                 "tablesVerified": list(getattr(exc, "tables_verified", [])),
                 "tablesMissing": list(getattr(exc, "tables_missing", [])),
+                "tablesMismatched": list(getattr(exc, "tables_mismatched", [])),
+                "schemaMismatches": dict(getattr(exc, "schema_mismatches", {})),
                 "error": str(exc),
             }
         except Exception as exc:
@@ -776,6 +818,8 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
                 "tablePrefix": self.table_prefix,
                 "tablesVerified": [],
                 "tablesMissing": [],
+                "tablesMismatched": [],
+                "schemaMismatches": {},
                 "error": str(exc),
             }
 
@@ -1115,6 +1159,10 @@ class Boto3DynamoDBStore(FoodDeliveryStore):
 
 class DynamoDBTableMissingError(DynamoDBError):
     """Raised during startup validation when one or more required DynamoDB tables are missing."""
+
+
+class DynamoDBSchemaMismatchError(DynamoDBError):
+    """Raised when a live DynamoDB table's KeySchema, attributes, or GSIs diverge from canonical definitions."""
 
 
 REQUIRED_LOGICAL_TABLES: tuple[str, ...] = (
